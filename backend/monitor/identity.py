@@ -15,10 +15,21 @@ NOT_REGISTERED = {"torrent not registered", "unregistered torrent", "not registe
 STOPPED = {"pausedUP", "pausedDL", "stoppedUP", "stoppedDL"}
 CHECKING = {"checkingDL", "checkingUP", "checkingResumeData"}
 WRITING = {"downloading", "forcedDL", "stalledDL", "queuedDL", "metaDL", "moving"} | CHECKING
-QB_STATES = STOPPED | WRITING | {
-    "error", "missingFiles", "uploading", "queuedUP", "stalledUP", "forcedUP",
-    "allocating", "forcedMetaDL", "unknown",
-}
+QB_STATES = (
+    STOPPED
+    | WRITING
+    | {
+        "error",
+        "missingFiles",
+        "uploading",
+        "queuedUP",
+        "stalledUP",
+        "forcedUP",
+        "allocating",
+        "forcedMetaDL",
+        "unknown",
+    }
+)
 
 
 class DomainError(Exception):
@@ -101,15 +112,12 @@ def unregistered_message(message: object) -> bool:
 def classify_trackers(trackers, extra_hosts=()):
     domains = allowed_announce_domains(extra_hosts)
     relevant = [
-        tracker for tracker in trackers
+        tracker
+        for tracker in trackers
         if isinstance(tracker, dict) and approved_announce_host(announce_host(tracker.get("url")), domains)
     ]
     working = any(item.get("status") == 2 for item in relevant)
-    failed = any(
-        item.get("status") == 4
-        and unregistered_message(item.get("msg"))
-        for item in relevant
-    )
+    failed = any(item.get("status") == 4 and unregistered_message(item.get("msg")) for item in relevant)
     if working:
         return "mixed" if failed else "working"
     if failed:

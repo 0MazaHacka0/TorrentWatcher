@@ -298,7 +298,8 @@ def observe(job, api, settings):
                     "seeds": item["num_seeds"] if type(item.get("num_seeds")) is int else None,
                     "peers": item["num_peers"] if type(item.get("num_peers")) is int else None,
                 }
-                for item in trackers[:TRACKER_LOG_LIMIT] if isinstance(item, dict)
+                for item in trackers[:TRACKER_LOG_LIMIT]
+                if isinstance(item, dict)
             ],
         )
     if binding.announce != "not_registered" or binding.state in STOPPED:

@@ -51,8 +51,12 @@ class DomainTests(SimpleTestCase):
             with self.subTest(url=url):
                 self.assertEqual(classify_trackers([{"url": url, "status": 2}], [extra]), "working")
         for url in (
-            "https://bt2.t-ru.org.example/ann", "https://evil-t-ru.org/ann", "https://[broken",
-            "https://name@bt2.t-ru.org/ann", "file://bt2.t-ru.org/ann", "https://bt2.t-ru.org:bad/ann",
+            "https://bt2.t-ru.org.example/ann",
+            "https://evil-t-ru.org/ann",
+            "https://[broken",
+            "https://name@bt2.t-ru.org/ann",
+            "file://bt2.t-ru.org/ann",
+            "https://bt2.t-ru.org:bad/ann",
         ):
             with self.subTest(url=url):
                 tracker = {"url": url, "status": 4, "msg": "Not registered"}

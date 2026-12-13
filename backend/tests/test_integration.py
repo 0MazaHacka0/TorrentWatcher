@@ -121,16 +121,21 @@ class WorkflowTests(TestCase):
     def test_tracker_debug_output_and_revoked_domain(self):
         response = self.patch("settings", {"announce_hosts": ["TRACKER.EXAMPLE"], "policy": "manual"})
         self.assertEqual(response.json()["allowed_announce_domains"], ["t-ru.org", "tracker.example"])
-        self.nas.extra_trackers = [{
-            "url": "http://BT2.T-RU.ORG.:80/private-path/ann?key=private-query",
-            "msg": "upstream message https://bt2.t-ru.org/private-path?pk=private-key passkey=private-key",
-            "status": 1,
-        }]
-        candidate = fixture(new=True, announce_list=[
-            [b"https://bt3.t-ru.org/private-metadata?key=private-query"],
-            [b"udp://tracker.example:2710/announce"],
-            [b"http://retracker.local/announce"],
-        ])
+        self.nas.extra_trackers = [
+            {
+                "url": "http://BT2.T-RU.ORG.:80/private-path/ann?key=private-query",
+                "msg": "upstream message https://bt2.t-ru.org/private-path?pk=private-key passkey=private-key",
+                "status": 1,
+            }
+        ]
+        candidate = fixture(
+            new=True,
+            announce_list=[
+                [b"https://bt3.t-ru.org/private-metadata?key=private-query"],
+                [b"udp://tracker.example:2710/announce"],
+                [b"http://retracker.local/announce"],
+            ],
+        )
         self.source.rows = [(TOPIC, candidate)]
         with self.assertLogs("torrentwatch", "DEBUG") as logs:
             job = self.execute_job()
@@ -146,30 +151,53 @@ class WorkflowTests(TestCase):
                 for item in observation["trackers"]
             ],
             [
-                {"host": "bt1.t-ru.org", "status": 4, "unregistered_message": True, "relevant": True,
-                 "message": "Torrent not registered"},
-                {"host": "bt2.t-ru.org", "status": 1, "unregistered_message": False, "relevant": True,
-                 "message": "upstream message [URL] passkey=[redacted]"},
+                {
+                    "host": "bt1.t-ru.org",
+                    "status": 4,
+                    "unregistered_message": True,
+                    "relevant": True,
+                    "message": "Torrent not registered",
+                },
+                {
+                    "host": "bt2.t-ru.org",
+                    "status": 1,
+                    "unregistered_message": False,
+                    "relevant": True,
+                    "message": "upstream message [URL] passkey=[redacted]",
+                },
             ],
         )
         validation = next(
-            row for row in records
+            row
+            for row in records
             if row["event"] == "torrent.tracker_validation" and row["info_hash"] == job.target_hash
         )
         self.assertEqual(validation["result"], "accepted")
         self.assertEqual(
             [(item["host"], item["role"]) for item in validation["trackers"]],
-            [("bt1.t-ru.org", "tracker"), ("bt3.t-ru.org", "tracker"), ("tracker.example", "tracker"),
-             ("retracker.local", "auxiliary")],
+            [
+                ("bt1.t-ru.org", "tracker"),
+                ("bt3.t-ru.org", "tracker"),
+                ("tracker.example", "tracker"),
+                ("retracker.local", "auxiliary"),
+            ],
         )
-        self.assertTrue(any(
-            row["event"] == "qbittorrent.response"
-            and row["operation"] == "auth/login"
-            and row["body"] == "Ok."
+        self.assertTrue(
+            any(
+                row["event"] == "qbittorrent.response"
+                and row["operation"] == "auth/login"
+                and row["body"] == "Ok."
+                for row in records
+            )
+        )
+        self.assertTrue(
+            any(row.get("operation") == "torrents/trackers" and row["http_status"] == 200 for row in records)
+        )
+        hosts = next(
+            row["hosts"]
             for row in records
-        ))
-        self.assertTrue(any(row.get("operation") == "torrents/trackers" and row["http_status"] == 200 for row in records))
-        hosts = next(row["hosts"] for row in records if row["event"] == "torrent.trackers" and row["info_hash"] == job.target_hash)
+            if row["event"] == "torrent.trackers" and row["info_hash"] == job.target_hash
+        )
         self.assertEqual(hosts, ["bt1.t-ru.org", "bt3.t-ru.org", "tracker.example", "retracker.local"])
         for secret in ("private-", self.nas.password, "fake-session", "fake-prowlarr-key"):
             self.assertNotIn(secret, "\n".join(logs.output))
@@ -222,7 +250,9 @@ class WorkflowTests(TestCase):
         with self.assertLogs("torrentwatch", "DEBUG") as logs:
             job = self.execute_job()
         responses = [json.loads(row.getMessage()) for row in logs.records if row.levelname == "DEBUG"]
-        self.assertTrue(any(row.get("operation") == "torrents/add" and row["http_status"] == 503 for row in responses))
+        self.assertTrue(
+            any(row.get("operation") == "torrents/add" and row["http_status"] == 503 for row in responses)
+        )
         self.assertEqual(job.state, "uncertain")
         self.assertIn(job.target_hash, self.nas.rows)
         self.assertEqual(self.post(f"jobs/{job.pk}/reconcile").status_code, 202)

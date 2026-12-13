@@ -150,12 +150,7 @@ class SettingsSerializer(serializers.ModelSerializer):
     def hosts(value):
         if not isinstance(value, list) or len(value) > 10:
             raise serializers.ValidationError("Provide up to 10 bare domain names.")
-        if any(
-            not isinstance(host, str)
-            or len(host) > 253
-            or not DOMAIN.fullmatch(host)
-            for host in value
-        ):
+        if any(not isinstance(host, str) or len(host) > 253 or not DOMAIN.fullmatch(host) for host in value):
             raise serializers.ValidationError(
                 "Provide bare domain names without wildcards, ports or schemes."
             )
@@ -210,7 +205,14 @@ class BindingSerializer(ScheduleSerializer):
             "snapshot",
         ]
         read_only_fields = [
-            "id", "state", "announce", "consecutive", "next_check", "observed_at", "state_at", "snapshot"
+            "id",
+            "state",
+            "announce",
+            "consecutive",
+            "next_check",
+            "observed_at",
+            "state_at",
+            "snapshot",
         ]
 
 

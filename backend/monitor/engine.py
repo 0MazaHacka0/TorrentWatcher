@@ -284,6 +284,8 @@ def prepare(job, api, settings, old, *, install=False, approval=True):
         .filter(
             previous_hash=old_hash, target_hash=job.target_hash, state__in=["rejected", "failed", "succeeded"]
         )
+        # Layout changes used to fail preflight outright; such plans now go to manual review.
+        .exclude(state="failed", stage="validating", detail__error_code="LAYOUT_CONFLICT")
         .exists()
     )
     if job.kind == "check" and prior:
@@ -296,12 +298,10 @@ def prepare(job, api, settings, old, *, install=False, approval=True):
     )
     old_files = files_map(api.files(old_hash), require_full=True) if old else {}
     diff = layout_diff(old_files, candidate.metadata)
+    # Removed or renamed files stay on disk untouched; resized files are rewritten in place by
+    # qBittorrent. Either way the plan is never applied automatically.
+    layout_change = bool(old and (diff["removed"] or diff["changed"]))
     if old:
-        guard(
-            not diff["removed"] and not diff["changed"],
-            "LAYOUT_CONFLICT",
-            "The source removed, renamed or resized an existing file.",
-        )
         verify_content_path(base["content_path"], base["save_path"], candidate.metadata.name, old_files)
     confirm_writers(job, api, base, candidate.metadata)
     job.detail.update(
@@ -311,12 +311,25 @@ def prepare(job, api, settings, old, *, install=False, approval=True):
             "diff": diff,
             "source": candidate.source,
             "expires_at": (timezone.now() + timedelta(minutes=30)).isoformat(),
-            "remove_old": settings.remove_old and not install and base.get("state") not in STOPPED,
+            # Resized files invalidate the previous torrent's data, so its stopped entry is kept.
+            "remove_old": settings.remove_old
+            and not install
+            and base.get("state") not in STOPPED
+            and not diff["changed"],
             "was_stopped": not install and base.get("state") in STOPPED,
+            "layout_change": layout_change,
+            "overwrites": diff["changed"] if old else [],
         }
     )
     job.target_blob = encrypt(candidate.payload)
     job.save()
+    if layout_change:
+        return finish(
+            job,
+            "awaiting_approval",
+            "APPROVAL",
+            "The source removed, renamed or resized existing files. Review the file changes and approve.",
+        )
     if approval:
         return finish(
             job, "awaiting_approval", "APPROVAL", "An exact replacement passed preflight and awaits approval."
@@ -368,6 +381,16 @@ def apply(job, api, settings, old):
         policy(job.binding, settings) != Policy.DISABLED,
         "DISABLED",
         "Updates are disabled for this assignment.",
+    )
+    guard(
+        not job.detail.get("layout_change") or job.detail.get("approved"),
+        "APPROVAL_REQUIRED",
+        "A file layout change requires manual approval.",
+    )
+    guard(
+        not job.detail.get("overwrites") or job.detail.get("overwrite_accepted"),
+        "OVERWRITE_NOT_ACCEPTED",
+        "Resized files would be rewritten. Approve with explicit overwrite acknowledgement.",
     )
     safe_preferences(api, snapshot)
     if previous:
@@ -473,15 +496,19 @@ def apply(job, api, settings, old):
         "LAYOUT_CONFLICT",
         "The replacement file list changed during verification.",
     )
+    # Only files kept with the same path and size are expected to be reused verbatim.
+    reused = {
+        name: value
+        for name, value in job.detail["old_files"].items()
+        if metadata.files.get(name) == value["size"]
+    }
     guard(
-        all(
-            after[name]["progress"] == 1 and after[name]["priority"] == 1 for name in job.detail["old_files"]
-        ),
+        all(after[name]["progress"] == 1 and after[name]["priority"] == 1 for name in reused),
         "REUSE_FAILED",
         "At least one original file did not pass the replacement's hash check.",
     )
     job.detail["verified"] = True
-    job.detail["verified_reuse"] = sum(value["size"] for value in job.detail["old_files"].values())
+    job.detail["verified_reuse"] = sum(value["size"] for value in reused.values())
     job.save(update_fields=["detail", "updated_at"])
     if not job.detail["was_stopped"]:
         if previous:

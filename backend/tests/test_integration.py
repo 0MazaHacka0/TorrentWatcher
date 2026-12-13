@@ -105,6 +105,56 @@ class WorkflowTests(TestCase):
         self.assertEqual([action for action, _ in older.mutations], ["pause", "add", "recheck", "resume"])
         self.assertEqual(older.rows[older.old.hash]["state"], "pausedUP")
 
+    def test_renamed_file_requires_approval_even_in_auto_mode(self):
+        self.prefs.remove_old = True
+        self.prefs.save()
+        self.source.rows = [(TOPIC, fixture(files=[(b"sample-v2.iso", 16384)]))]
+        job = self.execute_job()
+        self.assertEqual(job.state, "awaiting_approval")
+        self.assertEqual(job.detail["diff"]["removed"], ["Archive/sample.iso"])
+        self.assertTrue(job.detail["layout_change"])
+        self.assertEqual(job.detail["overwrites"], [])
+        self.assertTrue(job.detail["remove_old"])
+        self.assertEqual(self.nas.mutations, [])
+        self.assertEqual(self.post(f"jobs/{job.pk}/approve").status_code, 202)
+        process(job.pk)
+        job.refresh_from_db()
+        self.assertEqual(job.state, "succeeded", job.detail)
+        self.assertEqual(job.detail["verified_reuse"], 0)
+        self.assertEqual(
+            [action for action, _ in self.nas.mutations], ["stop", "add", "recheck", "start", "delete"]
+        )
+        self.assertEqual(self.nas.mutations[-1][1]["deleteFiles"], ["false"])
+
+    def test_resized_file_requires_overwrite_acknowledgement_and_keeps_old(self):
+        self.prefs.remove_old = True
+        self.prefs.save()
+        self.source.rows = [(TOPIC, fixture(files=[(b"sample.iso", 20000), (b"notes.txt", 75)]))]
+        job = self.execute_job()
+        self.assertEqual(job.state, "awaiting_approval")
+        self.assertEqual(job.detail["overwrites"], ["Archive/sample.iso"])
+        self.assertFalse(job.detail["remove_old"])
+        response = self.post(f"jobs/{job.pk}/approve")
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["code"], "OVERWRITE_CONFIRMATION_REQUIRED")
+        job.refresh_from_db()
+        self.assertEqual(job.state, "awaiting_approval")
+        self.assertEqual(self.post(f"jobs/{job.pk}/approve", {"accept_overwrite": True}).status_code, 202)
+        process(job.pk)
+        job.refresh_from_db()
+        self.assertEqual(job.state, "succeeded", job.detail)
+        self.assertTrue(job.detail["overwrite_accepted"])
+        self.assertEqual([action for action, _ in self.nas.mutations], ["stop", "add", "recheck", "start"])
+        self.assertEqual(self.nas.rows[self.nas.old.hash]["state"], "stoppedUP")
+
+    def test_old_layout_conflict_failure_does_not_block_a_new_review(self):
+        self.source.rows = [(TOPIC, fixture(files=[(b"sample-v2.iso", 16384)]))]
+        first = self.execute_job()
+        Job.objects.filter(pk=first.pk).update(
+            state="failed", stage="validating", error="FAILED", detail={"error_code": "LAYOUT_CONFLICT"}
+        )
+        self.assertEqual(self.execute_job().state, "awaiting_approval")
+
     def test_mismatches_and_timeouts_do_not_write(self):
         self.source.rows = [(OTHER_TOPIC, fixture(new=True))]
         self.assertEqual(self.execute_job().detail["error_code"], "SOURCE_UNRESOLVED")

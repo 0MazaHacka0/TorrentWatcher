@@ -12,7 +12,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
-from drf_spectacular.utils import OpenApiTypes, extend_schema
+from drf_spectacular.utils import OpenApiTypes, extend_schema, inline_serializer
 from rest_framework import generics, serializers
 from rest_framework.decorators import api_view, throttle_classes
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -397,7 +397,14 @@ class JobsView(ReadOnlyModelViewSet):
         return query
 
 
-@extend_schema(request=None, responses=JobSerializer)
+@extend_schema(
+    request=inline_serializer(
+        "JobActionRequest",
+        {"accept_overwrite": serializers.BooleanField(required=False)},
+    ),
+    responses=JobSerializer,
+    description="`approve` of a plan that rewrites resized files requires `accept_overwrite: true`.",
+)
 @api_view(["POST"])
 @throttle_classes([OperatorThrottle])
 def job_action(request, job_id, action):
@@ -408,8 +415,16 @@ def job_action(request, job_id, action):
             raise DomainError("INVALID_STATE", "The client assignment is no longer monitored.")
         if action in {"approve", "reject"} and job.state == "awaiting_approval":
             if action == "approve":
+                accept = isinstance(request.data, dict) and request.data.get("accept_overwrite") is True
+                if job.detail.get("overwrites") and not accept:
+                    raise DomainError(
+                        "OVERWRITE_CONFIRMATION_REQUIRED",
+                        "Resized files will be rewritten. Confirm the overwrite to approve.",
+                    )
                 job.state = "queued"
                 job.detail.update({"action": action, "approved": True})
+                if job.detail.get("overwrites"):
+                    job.detail["overwrite_accepted"] = True
             else:
                 job.state = "rejected"
         elif action == "cancel" and job.state == "queued" and job.stage == "":

@@ -20,6 +20,8 @@ const page = ref(1);
 const error = ref('');
 const jobError = ref('');
 const busy = ref(false);
+const acceptOverwrite = ref(false);
+const overwrites = computed(() => selected.value?.detail.overwrites ?? []);
 const options = ['queued','running','awaiting_approval','succeeded','no_change','failed','uncertain','cleanup_pending','rejected','cancelled'];
 const actions: Record<string, [string,string]> = {
   approve:['Approve replacement','Подтвердить замену'], reject:['Reject','Отклонить'],
@@ -46,6 +48,7 @@ async function load() {
   } catch (e) { error.value = problem(e); }
 }
 async function show(job: Job) {
+  if (selected.value?.id !== job.id) acceptOverwrite.value = false;
   selected.value = job;
   jobError.value = '';
   const id = job.id;
@@ -59,7 +62,8 @@ async function act(name: string) {
   busy.value = true;
   jobError.value = '';
   try {
-    const latest = await api<Job>('jobs/' + selected.value.id + '/' + name,'POST');
+    const body = name === 'approve' && overwrites.value.length ? {accept_overwrite: acceptOverwrite.value} : undefined;
+    const latest = await api<Job>('jobs/' + selected.value.id + '/' + name,'POST',body);
     announce(tx('Action recorded.', 'Действие принято.'));
     await show(latest);
     await load();
@@ -109,9 +113,18 @@ onUnmounted(() => clearInterval(timer));
           <ul><li v-for="file in selected.detail.diff[key]" :key="file">{{ file }}</li></ul>
         </details>
       </div>
+      <div v-if="selected.state === 'awaiting_approval' && selected.detail.layout_change" class="binding-card" role="note">
+        <p><strong>{{ tx('The new version changes the file layout.','Новая версия меняет состав файлов.') }}</strong>
+          {{ tx('Removed or renamed files stay on disk untouched; new files are downloaded next to them.','Удалённые и переименованные файлы остаются на диске без изменений, новые скачиваются рядом.') }}</p>
+        <template v-if="overwrites.length">
+          <p class="problem">{{ tx('qBittorrent will rewrite the resized files listed under “Changed”. The previous torrent will no longer verify these files and is kept stopped; its entry is not removed.','qBittorrent перезапишет файлы с изменённым размером (список «Изменено»). Старая раздача больше не пройдёт проверку этих файлов и останется остановленной, её запись не удаляется.') }}</p>
+          <div class="check-list"><label><input v-model="acceptOverwrite" type="checkbox">
+            {{ tx('I accept that these files will be overwritten or I have a backup.','Я согласен на перезапись этих файлов или у меня есть резервная копия.') }}</label></div>
+        </template>
+      </div>
       <p v-if="jobError" class="problem" role="alert">{{ jobError }}</p>
       <div class="form-actions">
-        <button v-for="name in allowed" :key="name" :class="['button',name === 'approve' ? 'primary' : 'secondary']" :disabled="busy" @click="act(name)">{{ tx(...actions[name]) }}</button>
+        <button v-for="name in allowed" :key="name" :class="['button',name === 'approve' ? 'primary' : 'secondary']" :disabled="busy || (name === 'approve' && overwrites.length > 0 && !acceptOverwrite)" @click="act(name)">{{ tx(...actions[name]) }}</button>
       </div>
       <section v-if="history.length" class="binding-card">
         <h3>{{ tx('Job events','События задачи') }}</h3>

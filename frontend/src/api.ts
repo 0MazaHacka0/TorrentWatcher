@@ -33,7 +33,7 @@ export type Job = {
   id: string; kind: string; state: string; stage: string; error: string; topic_title: string; client_name: string;
   binding: string | null; previous_hash: string; target_hash: string; created_at: string;
   updated_at: string; started_at: string | null; detail: {
-    source?: string; remove_old?: boolean; verified?: boolean; verified_reuse?: number; retired_entry?: string;
+    source?: string; remove_old?: boolean; layout_change?: boolean; overwrites?: string[]; overwrite_accepted?: boolean; verified?: boolean; verified_reuse?: number; retired_entry?: string;
     reconciliation?: {old: string; new: string; at: string}; diff?: {
       added: string[]; removed: string[]; changed: string[]; estimated_reuse: number; total_size: number;
     };

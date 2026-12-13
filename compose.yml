@@ -1,6 +1,7 @@
 name: torrentwatch
 
 x-backend: &backend
+  image: ${TW_IMAGE_NAMESPACE:-atomicpowerman}/torrentwatch-backend:${TW_VERSION:-latest}
   build:
     context: .
     target: backend
@@ -85,6 +86,7 @@ services:
       redis:
         condition: service_healthy
   web:
+    image: ${TW_IMAGE_NAMESPACE:-atomicpowerman}/torrentwatch-frontend:${TW_VERSION:-latest}
     build:
       context: .
       target: frontend

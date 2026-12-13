@@ -8,11 +8,24 @@ TorrentWatch отслеживает темы RuTracker в нескольких �
 
 ```sh
 ./setup-env.sh
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 docker compose exec api python manage.py tw_user admin
 ```
 
-Последняя команда попросит ввести пароль администратора. Открой [http://localhost:8787](http://localhost:8787) и войди под созданной учётной записью. Для доступа с другой машины оставь порт на loopback и используй SSH-туннель либо свой HTTPS reverse proxy.
+Последняя команда попросит ввести пароль администратора. Открой [http://localhost:8787](http://localhost:8787) и войди под созданной учётной записью.
+
+По умолчанию compose берёт готовые образы `atomicpowerman/torrentwatch-backend` и `atomicpowerman/torrentwatch-frontend` с тегом `latest`. Чтобы закрепить версию, укажи в `.env` `TW_VERSION=1.0.0`. Чтобы собрать образы из исходников, запусти `docker compose up -d --build`: локальная сборка получит то же имя образа и заменит скачанный. Для доступа с другой машины оставь порт на loopback и используй SSH-туннель либо свой HTTPS reverse proxy.
+
+## Образы Docker Hub
+
+Workflow `.github/workflows/ci.yml` после успешных проверок backend и frontend собирает два образа для `linux/amd64` и `linux/arm64`: `<namespace>/torrentwatch-backend` (API, worker, beat, migrate) и `<namespace>/torrentwatch-frontend` (nginx + Vue). В pull request образы только собираются. Push в Docker Hub выполняется из `master` (теги `master` и `sha-<commit>`) и из тегов `vX.Y.Z` (теги `X.Y.Z`, `X.Y`, `latest`). Namespace по умолчанию — `atomicpowerman`.
+
+Что нужно в настройках репозитория GitHub (**Settings → Secrets and variables → Actions**):
+
+- secret `DOCKERHUB_USERNAME` — логин Docker Hub;
+- secret `DOCKERHUB_TOKEN` — Personal Access Token с правами Read & Write (не пароль);
+- необязательная variable `DOCKERHUB_NAMESPACE` — организация Docker Hub, если образы публикуются не под личным логином.
 
 ## Настройка
 

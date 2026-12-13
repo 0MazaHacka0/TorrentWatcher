@@ -13,7 +13,8 @@ USER 10001:10001
 EXPOSE 8000
 CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "2", "--threads", "2", "--timeout", "110", "--no-control-socket", "config.wsgi:application"]
 
-FROM node:22-bookworm-slim AS frontend-build
+# Static assets are architecture-independent: build them natively instead of under QEMU.
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS frontend-build
 WORKDIR /project
 COPY frontend/package*.json ./
 RUN npm ci --no-audit --no-fund

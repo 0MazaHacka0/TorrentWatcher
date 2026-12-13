@@ -1,0 +1,104 @@
+name: torrentwatch
+
+x-backend: &backend
+  build:
+    context: .
+    target: backend
+  environment:
+    DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Run ./setup-env.sh first}
+    TORRENTWATCH_ENCRYPTION_KEY: ${TORRENTWATCH_ENCRYPTION_KEY:?Run ./setup-env.sh first}
+    POSTGRES_DB: ${POSTGRES_DB:-torrentwatch}
+    POSTGRES_USER: ${POSTGRES_USER:-torrentwatch}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run ./setup-env.sh first}
+    POSTGRES_HOST: db
+    REDIS_URL: redis://redis:6379/0
+    ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost,127.0.0.1}
+    CSRF_TRUSTED_ORIGINS: ${CSRF_TRUSTED_ORIGINS:-}
+    TW_SECURE_COOKIES: "${TW_SECURE_COOKIES:-0}"
+    TW_DEBUG: "${TW_DEBUG:-0}"
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-torrentwatch}
+      POSTGRES_USER: ${POSTGRES_USER:-torrentwatch}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run ./setup-env.sh first}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 4s
+      retries: 24
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", ""]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+  migrate:
+    <<: *backend
+    command: ["python", "manage.py", "migrate", "--noinput"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+  api:
+    <<: *backend
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health/ready', timeout=3).read()"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+  worker:
+    <<: *backend
+    command: ["celery", "-A", "config", "worker", "--loglevel=INFO", "--concurrency=2"]
+    restart: unless-stopped
+    stop_grace_period: 45s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+  beat:
+    <<: *backend
+    command: ["celery", "-A", "config", "beat", "--loglevel=INFO", "--schedule=/tmp/torrentwatch-beat"]
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+  web:
+    build:
+      context: .
+      target: frontend
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8787}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 4s
+      retries: 8
+volumes:
+  postgres_data:
+  redis_data:

@@ -1,0 +1,11 @@
+.git
+.env
+.env.*
+**/__pycache__
+**/*.pyc
+**/.venv
+**/node_modules
+**/.ruff_cache
+**/*.sqlite3
+frontend/dist
+scratch

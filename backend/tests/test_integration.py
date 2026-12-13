@@ -1,0 +1,360 @@
+import json
+from contextlib import ExitStack
+from datetime import timedelta
+from unittest.mock import patch
+
+from django.contrib.auth import get_user_model
+from django.core.cache import cache
+from django.test import Client as Browser
+from django.test import TestCase
+from django.utils import timezone
+
+from monitor.engine import process
+from monitor.models import Binding, Client, Delivery, Event, Fallback, Job, Policy, Prowlarr, Telegram, Topic
+from monitor.security import encrypt
+from monitor.services import config, enqueue
+from monitor.sync import sync_client_states
+from monitor.tasks import dispatch
+from tests.fixtures import OTHER_TOPIC, TOPIC, TRACKER, FakeProwlarr, FakeQB, fixture, service
+
+
+class WorkflowTests(TestCase):
+    def setUp(self):
+        self.addCleanup(cache.clear)
+        self.http = self.enterContext(ExitStack())
+        self.admin = get_user_model().objects.create_user(
+            "admin", password="fake-login-password", is_staff=True
+        )
+        self.web = Browser(enforce_csrf_checks=True)
+        self.web.force_login(self.admin)
+        self.web.get("/api/v1/auth/me")
+        self.csrf = self.web.cookies["csrftoken"].value
+        self.topic = Topic.objects.create(external_id="6781234", url=TOPIC, title="Linux archive")
+        self.prefs = config()
+        self.prefs.confirmation_checks = 1
+        self.prefs.policy = Policy.AUTO
+        self.prefs.save()
+        self.nas = FakeQB()
+        self.nas_binding = self.add_client("Main NAS", self.nas)
+        self.source = FakeProwlarr()
+        self.source.base = self.http.enter_context(service(self.source.respond)) + "/arr"
+        Prowlarr.objects.create(
+            base_url=self.source.base, indexer_id=7, enabled=True, secret_cipher=encrypt("fake-prowlarr-key")
+        )
+
+    def add_client(self, name, fake):
+        url = self.http.enter_context(service(fake.respond)) + "/qbt"
+        client = Client.objects.create(
+            name=name, base_url=url, username=fake.username, password_cipher=encrypt(fake.password)
+        )
+        return Binding.objects.create(topic=self.topic, client=client, active_hash=fake.old.hash)
+
+    def post(self, url, body=None):
+        return self.web.post(
+            "/api/v1/" + url,
+            body if body is not None else {},
+            content_type="application/json",
+            HTTP_X_CSRFTOKEN=self.csrf,
+        )
+
+    def patch(self, url, body):
+        return self.web.patch(
+            "/api/v1/" + url, body, content_type="application/json", HTTP_X_CSRFTOKEN=self.csrf
+        )
+
+    def execute_job(self, binding=None, kind="check"):
+        job = enqueue(binding or self.nas_binding, kind)
+        process(job.pk)
+        job.refresh_from_db()
+        return job
+
+    def test_update_only_matching_client_and_retire_without_files(self):
+        seedbox = FakeQB(version=4, path="/data/archive", category="seed", tags="replica", status="working")
+        other = self.add_client("Seedbox", seedbox)
+        self.prefs.remove_old = True
+        self.prefs.save()
+        job = self.execute_job()
+        self.assertEqual(job.state, "succeeded")
+        self.nas_binding.refresh_from_db()
+        self.assertEqual(self.nas_binding.active_hash, job.target_hash)
+        self.assertNotEqual(job.target_hash, self.nas.old.hash)
+        self.assertEqual(
+            [action for action, _ in self.nas.mutations], ["stop", "add", "recheck", "start", "delete"]
+        )
+        self.assertEqual(self.nas.rows[job.target_hash]["tags"], "iso,watch")
+        self.assertEqual(self.nas.rows[job.target_hash]["category"], "linux")
+        self.assertEqual(self.nas.rows[job.target_hash]["save_path"], "/data/isos")
+        self.assertEqual(self.nas.mutations[-1][1], {"hashes": [self.nas.old.hash], "deleteFiles": ["false"]})
+        self.assertEqual(self.execute_job(other).state, "no_change")
+        self.assertEqual(seedbox.mutations, [])
+
+    def test_v4_manual_approval_and_no_export_keeps_previous(self):
+        older = FakeQB(version=4)
+        older.export = False
+        binding = self.add_client("Older NAS", older)
+        self.prefs.remove_old = True
+        self.prefs.policy = Policy.MANUAL
+        self.prefs.save()
+        job = self.execute_job(binding)
+        self.assertEqual(job.state, "awaiting_approval")
+        self.assertFalse(older.mutations)
+        self.assertEqual(self.post(f"jobs/{job.pk}/approve").status_code, 202)
+        process(job.pk)
+        job.refresh_from_db()
+        self.assertEqual(job.state, "succeeded")
+        self.assertEqual([action for action, _ in older.mutations], ["pause", "add", "recheck", "resume"])
+        self.assertEqual(older.rows[older.old.hash]["state"], "pausedUP")
+
+    def test_mismatches_and_timeouts_do_not_write(self):
+        self.source.rows = [(OTHER_TOPIC, fixture(new=True))]
+        self.assertEqual(self.execute_job().detail["error_code"], "SOURCE_UNRESOLVED")
+        self.source.rows = [(TOPIC, fixture(new=True, comment=OTHER_TOPIC))]
+        self.assertEqual(self.execute_job().detail["error_code"], "TOPIC_MISMATCH")
+        self.assertEqual(self.nas.mutations, [])
+        self.nas.status = "timeout"
+        self.assertEqual(self.execute_job().state, "no_change")
+        self.nas.status = "unregistered"
+        self.nas.extra_trackers = [{"url": TRACKER, "status": 2}]
+        self.assertEqual(self.execute_job().state, "no_change")
+        self.assertFalse(self.nas.mutations)
+
+    def test_tracker_debug_output_and_revoked_domain(self):
+        response = self.patch("settings", {"announce_hosts": ["TRACKER.EXAMPLE"], "policy": "manual"})
+        self.assertEqual(response.json()["allowed_announce_domains"], ["t-ru.org", "tracker.example"])
+        self.nas.extra_trackers = [{
+            "url": "http://BT2.T-RU.ORG.:80/private-path/ann?key=private-query",
+            "msg": "upstream message https://bt2.t-ru.org/private-path?pk=private-key passkey=private-key",
+            "status": 1,
+        }]
+        candidate = fixture(new=True, announce_list=[
+            [b"https://bt3.t-ru.org/private-metadata?key=private-query"],
+            [b"udp://tracker.example:2710/announce"],
+            [b"http://retracker.local/announce"],
+        ])
+        self.source.rows = [(TOPIC, candidate)]
+        with self.assertLogs("torrentwatch", "DEBUG") as logs:
+            job = self.execute_job()
+        self.assertEqual(job.state, "awaiting_approval")
+        records = [json.loads(row.getMessage()) for row in logs.records if row.levelname == "DEBUG"]
+        observation = next(row for row in records if row["event"] == "qbittorrent.observation")
+        self.assertEqual(observation["job_id"], str(job.pk))
+        self.assertEqual(observation["state"], "uploading")
+        self.assertEqual(observation["announce"], "not_registered")
+        self.assertEqual(
+            [
+                {key: item[key] for key in ("host", "status", "unregistered_message", "relevant", "message")}
+                for item in observation["trackers"]
+            ],
+            [
+                {"host": "bt1.t-ru.org", "status": 4, "unregistered_message": True, "relevant": True,
+                 "message": "Torrent not registered"},
+                {"host": "bt2.t-ru.org", "status": 1, "unregistered_message": False, "relevant": True,
+                 "message": "upstream message [URL] passkey=[redacted]"},
+            ],
+        )
+        validation = next(
+            row for row in records
+            if row["event"] == "torrent.tracker_validation" and row["info_hash"] == job.target_hash
+        )
+        self.assertEqual(validation["result"], "accepted")
+        self.assertEqual(
+            [(item["host"], item["role"]) for item in validation["trackers"]],
+            [("bt1.t-ru.org", "tracker"), ("bt3.t-ru.org", "tracker"), ("tracker.example", "tracker"),
+             ("retracker.local", "auxiliary")],
+        )
+        self.assertTrue(any(
+            row["event"] == "qbittorrent.response"
+            and row["operation"] == "auth/login"
+            and row["body"] == "Ok."
+            for row in records
+        ))
+        self.assertTrue(any(row.get("operation") == "torrents/trackers" and row["http_status"] == 200 for row in records))
+        hosts = next(row["hosts"] for row in records if row["event"] == "torrent.trackers" and row["info_hash"] == job.target_hash)
+        self.assertEqual(hosts, ["bt1.t-ru.org", "bt3.t-ru.org", "tracker.example", "retracker.local"])
+        for secret in ("private-", self.nas.password, "fake-session", "fake-prowlarr-key"):
+            self.assertNotIn(secret, "\n".join(logs.output))
+
+        self.patch("settings", {"announce_hosts": []})
+        self.assertEqual(self.post(f"jobs/{job.pk}/approve").status_code, 202)
+        with self.assertLogs("torrentwatch", "INFO") as logs:
+            process(job.pk)
+        self.assertNotIn("torrent.trackers", "\n".join(logs.output))
+        job.refresh_from_db()
+        self.assertEqual(job.detail["error_code"], "TRACKER_MISMATCH")
+        self.assertFalse(self.nas.mutations)
+
+    def test_client_state_sync_is_read_only_and_skips_open_jobs(self):
+        hash_ = self.nas.old.hash
+        self.nas.rows[hash_]["state"] = "pausedUP"
+        self.assertEqual(sync_client_states(), 1)
+        self.nas_binding.refresh_from_db()
+        self.assertEqual(self.nas_binding.state, "pausedUP")
+        self.assertEqual(self.nas_binding.snapshot["state"], "pausedUP")
+        self.assertIsNotNone(self.nas_binding.state_at)
+        self.assertEqual(self.nas_binding.announce, "unknown")
+        self.assertEqual(self.nas.mutations, [])
+        response = self.web.get(f"/api/v1/releases/{self.topic.pk}").json()
+        self.assertEqual(response["bindings"][0]["state"], "pausedUP")
+        self.assertIsNotNone(response["bindings"][0]["state_at"])
+
+        del self.nas.rows[hash_]
+        sync_client_states()
+        self.nas_binding.refresh_from_db()
+        self.assertEqual(self.nas_binding.state, "missing")
+        self.assertEqual(self.nas_binding.active_hash, hash_)
+
+        self.nas.add_existing(self.nas.torrents[hash_], state="downloading")
+        enqueue(self.nas_binding, "check")
+        self.assertEqual(sync_client_states(), 0)
+        self.nas_binding.refresh_from_db()
+        self.assertEqual(self.nas_binding.state, "missing")
+        self.assertEqual(self.nas.mutations, [])
+
+    def test_ambiguous_and_same_hash(self):
+        self.source.rows = [(TOPIC, fixture(new=True)), (TOPIC, fixture())]
+        self.assertEqual(self.execute_job().detail["error_code"], "AMBIGUOUS")
+        self.source.rows = [(TOPIC, fixture())]
+        self.assertEqual(self.execute_job().error, "NO_NEW_VERSION")
+        self.assertFalse(self.nas.mutations)
+
+    def test_uncertain_add_can_be_inspected_and_rolled_back(self):
+        self.nas.add_failure = True
+        with self.assertLogs("torrentwatch", "DEBUG") as logs:
+            job = self.execute_job()
+        responses = [json.loads(row.getMessage()) for row in logs.records if row.levelname == "DEBUG"]
+        self.assertTrue(any(row.get("operation") == "torrents/add" and row["http_status"] == 503 for row in responses))
+        self.assertEqual(job.state, "uncertain")
+        self.assertIn(job.target_hash, self.nas.rows)
+        self.assertEqual(self.post(f"jobs/{job.pk}/reconcile").status_code, 202)
+        process(job.pk)
+        job.refresh_from_db()
+        self.assertEqual(job.detail["reconciliation"]["new"], "stoppedDL")
+        self.assertEqual(self.post(f"jobs/{job.pk}/rollback").status_code, 202)
+        process(job.pk)
+        job.refresh_from_db()
+        self.assertEqual(job.state, "cancelled")
+        self.assertEqual([action for action, _ in self.nas.mutations], ["stop", "add", "delete"])
+        self.assertEqual(self.nas.rows[self.nas.old.hash]["state"], "stoppedUP")
+
+    def test_failed_recheck_preserves_both_stopped_entries(self):
+        self.nas.bad_recheck = True
+        job = self.execute_job()
+        self.assertEqual(job.state, "uncertain")
+        self.assertEqual(job.detail["error_code"], "REUSE_FAILED")
+        self.assertEqual([action for action, _ in self.nas.mutations], ["stop", "add", "recheck"])
+        self.nas_binding.refresh_from_db()
+        self.assertEqual(self.nas_binding.active_hash, self.nas.old.hash)
+
+    def test_import_idempotent_and_secrets_masked(self):
+        self.nas_binding.delete()
+        client = Client.objects.get(name="Main NAS")
+        self.assertEqual(
+            self.post("imports/preview", {"client": str(client.pk)}).json()["items"][0]["topic_ids"],
+            ["6781234"],
+        )
+        payload = {"client": str(client.pk), "hashes": [self.nas.old.hash]}
+        self.assertEqual(self.post("imports/commit", payload).json()["imported"], 1)
+        self.assertEqual(self.post("imports/commit", payload).json()["imported"], 0)
+        self.assertEqual(self.nas.mutations, [])
+        serialized = self.web.get("/api/v1/clients/" + str(client.pk))
+        self.assertTrue(serialized.json()["has_password"])
+        self.assertNotIn(self.nas.password.encode(), serialized.content)
+        self.assertNotIn(b"fake-prowlarr-key", self.web.get("/api/v1/sources/prowlarr").content)
+        self.assertEqual(self.post("sources/prowlarr/test").json()["items"][0]["id"], 7)
+
+    def test_scheduler_and_telegram_outbox(self):
+        self.prefs.policy = Policy.NOTIFY
+        self.prefs.save()
+        Telegram.objects.create(
+            enabled=True,
+            chat_id="-88001",
+            events=["NOT_REGISTERED"],
+            token_cipher=encrypt("123456:synthetic_test_token_AAAAAAAA"),
+        )
+        with patch("monitor.tasks.send_telegram", side_effect=[60]) as send:
+            dispatch()
+        self.assertEqual(send.call_count, 1)
+        delivery = Delivery.objects.get()
+        self.assertEqual(delivery.state, "queued")
+        self.assertGreater(delivery.next_attempt, timezone.now())
+        self.assertFalse(self.nas.mutations)
+        self.nas_binding.refresh_from_db()
+        self.assertGreater(self.nas_binding.next_check, timezone.now())
+        self.assertEqual(self.execute_job().state, "no_change")
+        self.assertEqual(Delivery.objects.count(), 1)
+        self.assertEqual(self.web.get("/api/v1/logs?q=Not%20Registered").status_code, 200)
+
+    def test_worker_restart_marks_mutation_for_reconciliation(self):
+        abandoned = enqueue(self.nas_binding, "check")
+        abandoned.state = "running"
+        abandoned.stage = "add_new"
+        abandoned.lease_expires = timezone.now() - timedelta(seconds=2)
+        abandoned.save()
+        dispatch()
+        abandoned.refresh_from_db()
+        self.assertEqual(abandoned.state, "uncertain")
+        self.assertFalse(self.nas.mutations)
+
+    def test_policy_and_permissions(self):
+        settings = self.patch("settings", {"topic_hosts": ["rutracker.net"], "check_minutes": 20})
+        self.assertEqual(settings.status_code, 200)
+        self.assertEqual(settings.json()["topic_hosts"], ["rutracker.net"])
+        outsider = get_user_model().objects.create_user("viewer")
+        self.web.force_login(outsider)
+        self.web.get("/api/v1/auth/me")
+        self.csrf = self.web.cookies["csrftoken"].value
+        self.assertEqual(self.web.get("/api/v1/logs").status_code, 200)
+        self.assertEqual(self.post("checks").status_code, 403)
+        self.assertEqual(self.web.get("/api/v1/sources/prowlarr").status_code, 403)
+        self.web.force_login(self.admin)
+        self.assertEqual(self.web.post("/api/v1/checks").status_code, 403)
+        self.assertTrue(Event.objects.filter(actor="admin").exists())
+
+    def test_auto_tmm_is_blocked_before_stop(self):
+        self.nas.rows[self.nas.old.hash]["auto_tmm"] = True
+        self.assertEqual(self.execute_job().detail["error_code"], "AUTO_TMM")
+        self.assertFalse(self.nas.mutations)
+
+    def test_unsafe_fallback_credentials_rejected_by_api(self):
+        Fallback.objects.create()
+        result = self.patch("sources/rutracker", {"host": "rutracker.org/../../", "cookie": "session=secret"})
+        self.assertEqual(result.status_code, 400)
+
+    def test_manual_clicks_do_not_bypass_confirmation_interval(self):
+        self.prefs.confirmation_checks = 2
+        self.prefs.save()
+        self.assertEqual(self.execute_job().state, "no_change")
+        self.assertEqual(self.execute_job().state, "no_change")
+        self.assertFalse(self.nas.mutations)
+        self.nas_binding.refresh_from_db()
+        self.assertEqual(self.nas_binding.consecutive, 1)
+        Job.objects.update(updated_at=timezone.now() - timedelta(minutes=2))
+        self.assertEqual(self.execute_job().state, "succeeded")
+
+    def test_shared_directory_blocks_update_before_stop(self):
+        other = self.add_client("Same shared directory", FakeQB(status="working"))
+        Client.objects.filter(pk__in=[other.client_id, self.nas_binding.client_id]).update(
+            storage_group="archive"
+        )
+        self.assertEqual(self.execute_job().detail["error_code"], "PATH_IN_USE")
+        self.assertFalse(self.nas.mutations)
+
+    def test_install_missing_requires_a_separate_approval(self):
+        self.nas.rows.clear()
+        self.nas_binding.active_hash = ""
+        self.nas_binding.save()
+        result = self.post(
+            f"bindings/{self.nas_binding.pk}/install",
+            {"save_path": self.nas.path, "category": self.nas.category, "tags": ["iso"]},
+        )
+        self.assertEqual(result.status_code, 202)
+        job = Job.objects.get(pk=result.json()["id"])
+        process(job.pk)
+        job.refresh_from_db()
+        self.assertEqual(job.state, "awaiting_approval")
+        self.assertFalse(self.nas.mutations)
+        self.assertEqual(self.post(f"jobs/{job.pk}/approve").status_code, 202)
+        process(job.pk)
+        job.refresh_from_db()
+        self.assertEqual(job.state, "succeeded")
+        self.assertEqual([action for action, _ in self.nas.mutations], ["add", "recheck", "start"])

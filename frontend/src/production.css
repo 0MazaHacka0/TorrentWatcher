@@ -1,0 +1,103 @@
+/* Additions to the prototype stylesheet for screens the prototype does not cover. */
+.inline { display: inline-flex; align-items: center; gap: 8px; }
+.problem, .notice { padding: 11px 14px; margin: 0 0 14px; border: 1px solid #ff8c933e; border-radius: 7px; background: #ff8c9319; color: var(--red); }
+.dialog-body .problem, .form-body .problem, .sim-body .problem { margin: 0; }
+.table-problem { margin: 0 16px 13px; }
+.notice { border-color: #ffad604d; background: #ffad6017; color: var(--amber); }
+.notice a { text-decoration: underline; text-underline-offset: 3px; }
+.empty-block { padding: 20px; font-size: .9375rem; }
+.danger { color: var(--red) !important; }
+
+.login-screen { min-height: 100vh; display: grid; place-items: center; padding: 20px; }
+.login-card { width: min(100%, 405px); padding: 26px; display: grid; gap: 14px; }
+.login-card h1 { font-size: 1.875rem; letter-spacing: -.045em; }
+.login-card img { border-radius: 11px; box-shadow: 0 4px 19px #f5a55723; }
+.login-card p { font-size: .9375rem; }
+
+.language-picker { width: 66px; }
+.language-picker select { min-height: 33px; }
+.toast.visible { z-index: 20; }
+
+/* Settings and integration pages stack prototype form panels. */
+.form-stack { display: grid; gap: 16px; max-width: 720px; }
+.form-body.form-grid { gap: 12px 15px; }
+.field-legend { margin-bottom: 8px; color: var(--body); font-size: .875rem; font-weight: 650; }
+.domain-list { display: grid; gap: 6px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--inset); font-size: .875rem; }
+.domain-list strong { color: var(--body); font-weight: 650; }
+.domain-list small { color: var(--muted); font-size: .8125rem; line-height: 1.4; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { padding: 3px 7px; border: 1px solid #ffad6028; border-radius: 5px; background: #ffad6012; color: var(--amber); }
+.check-list label > small { margin-left: auto; color: var(--muted); font-size: .75rem; white-space: nowrap; }
+
+/* Torrent state in the client. */
+.client-states { display: grid; gap: 5px; margin: 0; padding: 0; list-style: none; }
+.client-states li { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 7px; }
+.client-states .client-label { color: var(--body); font-size: .8125rem; }
+.client-states li.stale .badge, .state-time.stale { opacity: .6; }
+.progress-text { color: var(--muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
+.binding-badges { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.state-time { display: block; margin-top: 2px; color: var(--muted); font-size: .75rem; }
+.progress { display: inline-block; width: 90px; height: 6px; margin-right: 8px; overflow: hidden; vertical-align: middle; border-radius: 3px; background: var(--line); }
+.progress i { display: block; height: 100%; border-radius: 3px; background: var(--teal); }
+.torrent-panel td:nth-child(2) { min-width: 170px; }
+
+/* Update workflow panel. */
+.pipeline-job { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; padding: 9px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--inset); }
+.pipeline-job > span { min-width: 0; }
+.pipeline-job strong, .pipeline-job small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pipeline-job strong { color: var(--text); font-size: .875rem; font-weight: 650; }
+.pipeline-job small { margin-top: 2px; color: var(--muted); font-size: .75rem; }
+.dialog-body > .pipeline { padding: 2px 0 4px; }
+
+.config-actions .icon-button.danger { margin-left: auto; width: 38px; min-height: 38px; border-color: var(--border); }
+.tools-spacer { flex: 1 1 auto; }
+.panel .table-footer .button { min-height: 30px; padding: 4px 8px; }
+.topic-address a { color: inherit; }
+.topic-address a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.binding-card details { margin-top: 8px; font-size: .875rem; overflow-wrap: anywhere; }
+.job-events { list-style: none; margin: 7px 0; padding: 0; }
+.job-events li { display: grid; grid-template-columns: 105px 84px 1fr; gap: 9px; align-items: start; padding: 8px 2px; border-bottom: 1px solid var(--line); font-size: .875rem; }
+.job-events time { color: var(--muted); }
+.import-preview { align-self: end; }
+
+@media (max-width: 560px) {
+  .sidebar nav { grid-template-columns: repeat(8,minmax(0,1fr)); }
+  .job-events li { grid-template-columns: 76px 65px 1fr; gap: 6px; }
+  .table-problem { margin: 0 11px 13px; }
+}
+
+/* Light theme keeps the prototype structure with lighter surfaces. */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --background:#f1f3f7; --sidebar:#fff; --panel:#fff; --surface:#e9edf4; --inset:#f7f8fb;
+  --text:#1b2435; --body:#303c50; --muted:#505d73; --dim:#606f86; --border:#d1d7e1; --line:#e1e5ec;
+  --blue:#284ea0; --teal:#13664e; --red:#a3283b; --amber:#884603;
+}
+:root[data-theme="light"] .topbar, :root[data-theme="light"] thead { background:#e9edf4; }
+:root[data-theme="light"] .badge.muted { color:#535e75; }
+:root[data-theme="light"] .metric:hover, :root[data-theme="light"] .nav-item:hover { background:#e9edf4; }
+:root[data-theme="light"] .button:hover:not(.primary):not(:disabled) { background:#e2e7ee; }
+:root[data-theme="light"] .step-mark { background:#eef1f6; border-color:#c9d0db; }
+:root[data-theme="light"] .passed .step-mark { background:#dff3ec; }
+:root[data-theme="light"] .failed .step-mark { background:#fbe3e6; }
+:root[data-theme="light"] .skipped .step-mark { background:#e3eafb; }
+:root[data-theme="light"] .pipeline li:not(:last-child)::before { background:#d1d7e1; }
+:root[data-theme="light"] .client-overflow { background:#eef1f6; border-color:#d1d7e1; }
+@media (prefers-color-scheme: light) {
+  :root[data-theme="system"] {
+    color-scheme: light;
+    --background:#f1f3f7; --sidebar:#fff; --panel:#fff; --surface:#e9edf4; --inset:#f7f8fb;
+    --text:#1b2435; --body:#303c50; --muted:#505d73; --dim:#606f86; --border:#d1d7e1; --line:#e1e5ec;
+    --blue:#284ea0; --teal:#13664e; --red:#a3283b; --amber:#884603;
+  }
+  :root[data-theme="system"] .topbar, :root[data-theme="system"] thead { background:#e9edf4; }
+  :root[data-theme="system"] .badge.muted { color:#535e75; }
+  :root[data-theme="system"] .metric:hover, :root[data-theme="system"] .nav-item:hover { background:#e9edf4; }
+  :root[data-theme="system"] .button:hover:not(.primary):not(:disabled) { background:#e2e7ee; }
+  :root[data-theme="system"] .step-mark { background:#eef1f6; border-color:#c9d0db; }
+  :root[data-theme="system"] .passed .step-mark { background:#dff3ec; }
+  :root[data-theme="system"] .failed .step-mark { background:#fbe3e6; }
+  :root[data-theme="system"] .skipped .step-mark { background:#e3eafb; }
+  :root[data-theme="system"] .pipeline li:not(:last-child)::before { background:#d1d7e1; }
+  :root[data-theme="system"] .client-overflow { background:#eef1f6; border-color:#d1d7e1; }
+}

@@ -11,7 +11,6 @@ from .identity import DomainError, comment_topics, parse_topic
 from .metadata import MAX_TORRENT, TorrentMetadata, parse_torrent, verify_announces
 from .security import decrypt, endpoint, origin
 
-
 # qBittorrent operations whose reply is a short status text or a small JSON summary without secrets.
 TEXT_OPERATIONS = {
     "auth/login",

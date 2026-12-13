@@ -726,7 +726,7 @@ wheels = [
 ]
 
 [[package]]
-name = "torrentwatch"
+name = "torrentwatcher"
 version = "1.0.0"
 source = { virtual = "." }
 dependencies = [

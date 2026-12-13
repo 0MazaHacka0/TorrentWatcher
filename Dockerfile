@@ -7,7 +7,7 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/venv UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 WORKDIR /app
 COPY backend/pyproject.toml backend/uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project
-RUN groupadd -g 10001 torrentwatch && useradd -M -u 10001 -g torrentwatch torrentwatch
+RUN groupadd -g 10001 torrentwatcher && useradd -M -u 10001 -g torrentwatcher torrentwatcher
 COPY backend/ ./
 USER 10001:10001
 EXPOSE 8000

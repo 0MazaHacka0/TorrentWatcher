@@ -56,7 +56,7 @@ def exclusive():
             cursor.execute("SELECT pg_try_advisory_lock(%s)", [LOCK_ID])
             acquired = cursor.fetchone()[0]
         if not acquired:
-            raise DomainError("BUSY", "TorrentWatch is processing another operation. Try shortly.")
+            raise DomainError("BUSY", "TorrentWatcher is processing another operation. Try shortly.")
         try:
             yield
         finally:
@@ -65,7 +65,7 @@ def exclusive():
                     cursor.execute("SELECT pg_advisory_unlock(%s)", [LOCK_ID])
     else:
         if not LOCAL_LOCK.acquire(blocking=False):
-            raise DomainError("BUSY", "TorrentWatch is processing another operation.")
+            raise DomainError("BUSY", "TorrentWatcher is processing another operation.")
         try:
             yield
         finally:

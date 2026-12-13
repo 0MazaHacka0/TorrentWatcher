@@ -7,7 +7,7 @@ from django.core.management.base import BaseCommand, CommandError
 
 
 class Command(BaseCommand):
-    help = "Create a TorrentWatch administrator, operator or viewer."
+    help = "Create a TorrentWatcher administrator, operator or viewer."
 
     def add_arguments(self, parser):
         parser.add_argument("username")

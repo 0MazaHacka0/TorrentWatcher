@@ -636,7 +636,9 @@ def test_telegram(request):
     channel = get_object_or_404(Telegram, pk=1, enabled=True)
     if not channel.token_cipher or not channel.chat_id:
         raise ValidationError("Save the bot token and chat ID first.")
-    test = Delivery.objects.create(text="TorrentWatch test notification.", key="test:" + str(timezone.now()))
+    test = Delivery.objects.create(
+        text="TorrentWatcher test notification.", key="test:" + str(timezone.now())
+    )
     return Response({"id": test.id, "state": test.state}, status=202)
 
 
@@ -675,7 +677,7 @@ class EventList(generics.ListAPIView):
 @api_view(["GET"])
 def export_logs(request):
     response = HttpResponse(content_type="text/csv; charset=utf-8")
-    response["Content-Disposition"] = 'attachment; filename="torrentwatch-logs.csv"'
+    response["Content-Disposition"] = 'attachment; filename="torrentwatcher-logs.csv"'
     writer = csv.writer(response)
     writer.writerow(["time", "level", "source", "message", "topic", "client", "job"])
 

@@ -1,6 +1,6 @@
-# TorrentWatch
+# TorrentWatcher
 
-TorrentWatch отслеживает темы RuTracker в нескольких экземплярах qBittorrent. Сервис находит текущую раздачу по URL в комментарии, проверяет ответ трекера и ищет замену через заданный индексатор Prowlarr. Каждое назначение имеет собственный хеш, путь, категорию, метки и расписание.
+TorrentWatcher отслеживает темы RuTracker в нескольких экземплярах qBittorrent. Сервис находит текущую раздачу по URL в комментарии, проверяет ответ трекера и ищет замену через заданный индексатор Prowlarr. Каждое назначение имеет собственный хеш, путь, категорию, метки и расписание.
 
 ## Запуск
 
@@ -15,13 +15,13 @@ docker compose exec api python manage.py tw_user admin
 
 Последняя команда попросит ввести пароль администратора. Открой [http://localhost:8787](http://localhost:8787) и войди под созданной учётной записью.
 
-По умолчанию compose берёт готовые образы `atomicpowerman/torrentwatch-backend` и `atomicpowerman/torrentwatch-frontend` с тегом `latest`. Чтобы закрепить версию, укажи в `.env` `TW_VERSION=1.0.0`. Чтобы собрать образы из исходников, запусти `docker compose up -d --build`: локальная сборка получит то же имя образа и заменит скачанный. Для доступа с другой машины оставь порт на loopback и используй SSH-туннель либо свой HTTPS reverse proxy.
+По умолчанию compose берёт готовые образы `atomicpowerman/torrentwatcher-backend` и `atomicpowerman/torrentwatcher-frontend` с тегом `latest`. Чтобы закрепить версию, укажи в `.env` `TW_VERSION=1.0.0`. Чтобы собрать образы из исходников, запусти `docker compose up -d --build`: локальная сборка получит то же имя образа и заменит скачанный. Для доступа с другой машины оставь порт на loopback и используй SSH-туннель либо свой HTTPS reverse proxy.
 
 Контейнеры разделены на две сети. `internal` (`internal: true`) не имеет выхода наружу: в ней только `db`, `redis`, `migrate` и `beat`, а PostgreSQL и Redis недоступны ни с хоста, ни из других проектов. `egress` даёт исходящий доступ `api` и `worker` (qBittorrent, Prowlarr, трекер, Telegram) и публикует порт `web`. Если qBittorrent запущен в другом compose-проекте и должен быть доступен по имени `http://qbittorrent:8080`, подключи `api` и `worker` к его сети через `compose.override.yml` с внешней сетью (`external: true`).
 
 ## Образы Docker Hub
 
-Workflow `.github/workflows/ci.yml` после успешных проверок backend и frontend собирает два образа для `linux/amd64` и `linux/arm64`: `<namespace>/torrentwatch-backend` (API, worker, beat, migrate) и `<namespace>/torrentwatch-frontend` (nginx + Vue). В pull request образы только собираются. Push в Docker Hub выполняется из `master` (теги `master`, `latest` и `sha-<commit>`) и из тегов `vX.Y.Z` (теги `X.Y.Z` и `X.Y`; `latest` релизом не переставляется). Namespace по умолчанию — `atomicpowerman`.
+Workflow `.github/workflows/ci.yml` после успешных проверок backend и frontend собирает два образа для `linux/amd64` и `linux/arm64`: `<namespace>/torrentwatcher-backend` (API, worker, beat, migrate) и `<namespace>/torrentwatcher-frontend` (nginx + Vue). В pull request образы только собираются. Push в Docker Hub выполняется из `master` (теги `master`, `latest` и `sha-<commit>`) и из тегов `vX.Y.Z` (теги `X.Y.Z` и `X.Y`; `latest` релизом не переставляется). Namespace по умолчанию — `atomicpowerman`.
 
 Что нужно в настройках репозитория GitHub (**Settings → Secrets and variables → Actions**):
 
@@ -37,7 +37,7 @@ Workflow `.github/workflows/ci.yml` после успешных проверок
 4. В **Настройках** выбери политику. При первом запуске действует **Только уведомления**. Режим **После подтверждения** создаёт план, который можно проверить в **Обновлениях**. Режим **Автоматически** применяет план после подтверждённого Not Registered и проверок безопасности. Настройки темы и назначения имеют приоритет над глобальными.
 5. При необходимости настрой **Уведомления → Telegram**. Включи канал, укажи токен бота, Chat ID, при необходимости Thread ID, и выбери события. Чтобы проверить доставку, сохрани настройки и нажми **Отправить тест**.
 
-Каждый раз перед запуском новой версии TorrentWatch проверяет хеш, путь, категорию и метки, затем ждёт окончания перепроверки данных qBittorrent. По умолчанию старая раздача остаётся остановленной. Опция удаления применяется только после подтверждённой замены и сохранения старых метаданных. Команда удаления qBittorrent всегда передаёт `deleteFiles=false`.
+Каждый раз перед запуском новой версии TorrentWatcher проверяет хеш, путь, категорию и метки, затем ждёт окончания перепроверки данных qBittorrent. По умолчанию старая раздача остаётся остановленной. Опция удаления применяется только после подтверждённой замены и сохранения старых метаданных. Команда удаления qBittorrent всегда передаёт `deleteFiles=false`.
 
 В **Настройки** видны два действующих списка. **Разрешённые домены трекеров RuTracker** определяют статус раздачи: `t-ru.org` включает все поддомены, в том числе `bt.t-ru.org`, `bt2.t-ru.org`, `bt3.t-ru.org` и `bt4.t-ru.org`. **Разрешённые вспомогательные трекеры** могут быть в файле замены, но на статус не влияют; встроен `retracker.local`, который RuTracker добавляет в каждый `.torrent`. Дополнительные домены вводи через запятую. Чтобы увидеть статусы и ответы qBittorrent, сообщения трекеров и трекеры из файла замены, включи `TW_DEBUG=1` в `.env` и пересоздай контейнеры приложения. [Команды для диагностики](docs/configuration.md#диагностика).
 

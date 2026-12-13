@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from .adapters import ProwlarrAPI, QBittorrent, resolve_fallback
 from .diagnostics import debug_event
-from .identity import CHECKING, STOPPED, WRITING, DomainError, classify_trackers
+from .identity import CHECKING, STOPPED, WRITING, DomainError, classify_trackers, comment_topics
 from .metadata import normalized_path, parse_torrent, verify_announces
 from .models import Binding, Client, Fallback, Job, Policy, Prowlarr
 from .security import decrypt, encrypt
@@ -122,7 +122,22 @@ def confirm_writers(job, api, snapshot, metadata):
         .values_list("previous_hash", flat=True)
     )
 
-    def verify_client_rows(rows, local):
+    topic_hosts = config().topic_hosts
+
+    def same_topic_stopped(client_api, row):
+        # A stopped earlier version of the same tracker topic does not write to the path.
+        # Identity comes from the exact topic ID in its comment, never from the name.
+        if row.get("state") not in STOPPED:
+            return False
+        comment = row.get("comment")
+        if not isinstance(comment, str) or not comment:
+            comment = client_api.properties(row["hash"]).get("comment", "")
+        if comment_topics(comment, topic_hosts) != {job.binding.topic.external_id}:
+            return False
+        debug_event("update.path_overlap_ignored", info_hash=row["hash"], state=row["state"])
+        return True
+
+    def verify_client_rows(client_api, rows, local):
         for row in rows:
             if local and (
                 row.get("hash") in excluded or (row.get("hash") in retired and row.get("state") in STOPPED)
@@ -131,7 +146,7 @@ def confirm_writers(job, api, snapshot, metadata):
             content = row.get("content_path")
             if content:
                 guard(
-                    not overlaps(target, path_key(content)),
+                    not overlaps(target, path_key(content)) or same_topic_stopped(client_api, row),
                     "PATH_IN_USE",
                     "Another torrent uses an overlapping content path.",
                 )
@@ -142,12 +157,12 @@ def confirm_writers(job, api, snapshot, metadata):
                     "Another writer has an overlapping save path.",
                 )
 
-    verify_client_rows(api.info(), True)
+    verify_client_rows(api, api.info(), True)
     if group := job.binding.client.storage_group:
         for client in Client.objects.filter(storage_group=group).exclude(pk=job.binding.client_id):
             try:
                 with QBittorrent(client) as other:
-                    verify_client_rows(other.info(), False)
+                    verify_client_rows(other, other.info(), False)
             except DomainError as error:
                 if error.code == "PATH_IN_USE":
                     raise

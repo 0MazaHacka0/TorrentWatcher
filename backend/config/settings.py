@@ -140,7 +140,7 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {"login": "12/min", "operator": "60/minute"},
     "EXCEPTION_HANDLER": "monitor.api.error_response",
 }
-SPECTACULAR_SETTINGS = {"TITLE": "TorrentWatch API", "VERSION": "1.0.0", "SERVE_INCLUDE_SCHEMA": False}
+SPECTACULAR_SETTINGS = {"TITLE": "TorrentWatcher API", "VERSION": "1.0.0", "SERVE_INCLUDE_SCHEMA": False}
 DATA_UPLOAD_MAX_MEMORY_SIZE = 524288
 LOGGING = {
     "version": 1,
@@ -149,7 +149,7 @@ LOGGING = {
     "loggers": {
         "httpx": {"level": "WARNING"},
         "httpcore": {"level": "WARNING"},
-        "torrentwatch": {
+        "torrentwatcher": {
             "handlers": ["console"],
             "level": "DEBUG" if os.getenv("TW_DEBUG") == "1" else "INFO",
             "propagate": False,

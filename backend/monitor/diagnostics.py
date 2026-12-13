@@ -4,7 +4,7 @@ import re
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
-LOGGER = logging.getLogger("torrentwatch")
+LOGGER = logging.getLogger("torrentwatcher")
 TRACKER_LOG_LIMIT = 32
 MESSAGE_LOG_LIMIT = 200
 URL_IN_TEXT = re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s<>]+")

@@ -50,7 +50,7 @@ jobs:
     env:
       # Push only from master and release tags; pull requests and other branches only build.
       PUSH: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) }}
-      IMAGE: ${{ vars.DOCKERHUB_NAMESPACE || secrets.DOCKERHUB_USERNAME || 'atomicpowerman' }}/torrentwatch-${{ matrix.target }}
+      IMAGE: ${{ vars.DOCKERHUB_NAMESPACE || secrets.DOCKERHUB_USERNAME || 'atomicpowerman' }}/torrentwatcher-${{ matrix.target }}
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3

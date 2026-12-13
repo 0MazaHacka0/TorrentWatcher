@@ -187,7 +187,7 @@ class WorkflowTests(TestCase):
             ],
         )
         self.source.rows = [(TOPIC, candidate)]
-        with self.assertLogs("torrentwatch", "DEBUG") as logs:
+        with self.assertLogs("torrentwatcher", "DEBUG") as logs:
             job = self.execute_job()
         self.assertEqual(job.state, "awaiting_approval")
         records = [json.loads(row.getMessage()) for row in logs.records if row.levelname == "DEBUG"]
@@ -254,7 +254,7 @@ class WorkflowTests(TestCase):
 
         self.patch("settings", {"announce_hosts": []})
         self.assertEqual(self.post(f"jobs/{job.pk}/approve").status_code, 202)
-        with self.assertLogs("torrentwatch", "INFO") as logs:
+        with self.assertLogs("torrentwatcher", "INFO") as logs:
             process(job.pk)
         self.assertNotIn("torrent.trackers", "\n".join(logs.output))
         job.refresh_from_db()
@@ -297,7 +297,7 @@ class WorkflowTests(TestCase):
 
     def test_uncertain_add_can_be_inspected_and_rolled_back(self):
         self.nas.add_failure = True
-        with self.assertLogs("torrentwatch", "DEBUG") as logs:
+        with self.assertLogs("torrentwatcher", "DEBUG") as logs:
             job = self.execute_job()
         responses = [json.loads(row.getMessage()) for row in logs.records if row.levelname == "DEBUG"]
         self.assertTrue(
@@ -418,6 +418,25 @@ class WorkflowTests(TestCase):
         )
         self.assertEqual(self.execute_job().detail["error_code"], "PATH_IN_USE")
         self.assertFalse(self.nas.mutations)
+
+    def test_stopped_older_version_of_same_topic_does_not_block_path(self):
+        stale = self.nas.add_existing(fixture(changes={b"private": 1}), state="stoppedUP")
+        foreign = self.nas.add_existing(
+            fixture(comment=OTHER_TOPIC, changes={b"source": b"other"}), state="stoppedUP"
+        )
+        self.assertEqual(self.execute_job().detail["error_code"], "PATH_IN_USE")
+        self.assertFalse(self.nas.mutations)
+        del self.nas.rows[foreign.hash]
+        self.nas.rows[stale.hash]["state"] = "uploading"
+        self.assertEqual(self.execute_job(kind="plan").detail["error_code"], "PATH_IN_USE")
+        self.nas.rows[stale.hash]["state"] = "stoppedUP"
+        job = self.execute_job(kind="plan")
+        self.assertEqual(job.state, "awaiting_approval", job.detail)
+        self.assertEqual(self.post(f"jobs/{job.pk}/approve").status_code, 202)
+        process(job.pk)
+        job.refresh_from_db()
+        self.assertEqual(job.state, "succeeded", job.detail)
+        self.assertEqual(self.nas.rows[stale.hash]["state"], "stoppedUP")
 
     def test_install_missing_requires_a_separate_approval(self):
         self.nas.rows.clear()

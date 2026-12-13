@@ -1,7 +1,9 @@
+# The project name, database defaults and TORRENTWATCH_ENCRYPTION_KEY keep their pre-rename
+# values: changing them would detach existing volumes, databases and encrypted secrets.
 name: torrentwatch
 
 x-backend: &backend
-  image: ${TW_IMAGE_NAMESPACE:-atomicpowerman}/torrentwatch-backend:${TW_VERSION:-latest}
+  image: ${TW_IMAGE_NAMESPACE:-atomicpowerman}/torrentwatcher-backend:${TW_VERSION:-latest}
   build:
     context: .
     target: backend
@@ -83,7 +85,7 @@ services:
         condition: service_healthy
   beat:
     <<: *backend
-    command: ["celery", "-A", "config", "beat", "--loglevel=INFO", "--schedule=/tmp/torrentwatch-beat"]
+    command: ["celery", "-A", "config", "beat", "--loglevel=INFO", "--schedule=/tmp/torrentwatcher-beat"]
     restart: unless-stopped
     networks: [internal]
     depends_on:
@@ -92,7 +94,7 @@ services:
       redis:
         condition: service_healthy
   web:
-    image: ${TW_IMAGE_NAMESPACE:-atomicpowerman}/torrentwatch-frontend:${TW_VERSION:-latest}
+    image: ${TW_IMAGE_NAMESPACE:-atomicpowerman}/torrentwatcher-frontend:${TW_VERSION:-latest}
     build:
       context: .
       target: frontend

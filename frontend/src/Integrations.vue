@@ -98,7 +98,7 @@ function saveSettings() {
 <template>
   <div class="page-heading"><div>
     <h1>{{ page === 'indexers' ? tx('Indexers','Индексаторы') : page === 'notifications' ? tx('Notifications','Уведомления') : tx('Settings','Настройки') }}</h1>
-    <p v-if="page === 'indexers'">{{ tx('Choose where TorrentWatch looks up a replacement for the exact RuTracker topic.', 'Выберите, где TorrentWatch ищет замену по точному ID темы RuTracker.') }}</p>
+    <p v-if="page === 'indexers'">{{ tx('Choose where TorrentWatcher looks up a replacement for the exact RuTracker topic.', 'Выберите, где TorrentWatcher ищет замену по точному ID темы RuTracker.') }}</p>
     <p v-else-if="page === 'notifications'">{{ tx('Send selected events through a Telegram bot.', 'Отправляйте выбранные события через Telegram-бота.') }}</p>
     <p v-else>{{ tx('Choose the replacement policy, check schedule and allowed trackers.', 'Политика замены, расписание проверок и разрешённые трекеры.') }}</p>
   </div></div>

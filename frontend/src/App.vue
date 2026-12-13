@@ -19,7 +19,7 @@ const roles: Record<string, [string, string]> = {admin: ['Administrator','Адм
 const help = ref(false);
 watchEffect(() => {
   const page = String(route.name ?? 'overview');
-  document.title = (page === 'overview' ? '' : t(page) + ' · ') + 'TorrentWatch';
+  document.title = (page === 'overview' ? '' : t(page) + ' · ') + 'TorrentWatcher';
 });
 const name = ref('');
 const password = ref('');
@@ -47,7 +47,7 @@ async function logout() { try { await session.logout(); } catch (e) { error.valu
 <template>
   <div v-if="session.current === null" class="login-screen">
     <section class="panel login-card">
-      <img src="/mark.svg" width="44" height="44" alt=""><h1>TorrentWatch</h1>
+      <img src="/mark.svg" width="44" height="44" alt=""><h1>TorrentWatcher</h1>
       <p v-if="error" role="alert" class="problem">{{ error }}</p>
       <p v-else>{{ tx('Connecting to the server…', 'Подключение к серверу…') }}</p>
       <button v-if="error" class="button" @click="session.load">{{ tx('Retry', 'Повторить') }}</button>
@@ -55,7 +55,7 @@ async function logout() { try { await session.logout(); } catch (e) { error.valu
   </div>
   <div v-else-if="!session.current.authenticated" class="login-screen">
     <form class="panel login-card" @submit.prevent="login">
-      <img src="/mark.svg" width="44" height="44" alt=""><h1>TorrentWatch</h1>
+      <img src="/mark.svg" width="44" height="44" alt=""><h1>TorrentWatcher</h1>
       <p>{{ tx('Sign in to manage torrent updates.', 'Войдите, чтобы управлять обновлениями раздач.') }}</p>
       <label class="field"><span>{{ tx('Username', 'Имя пользователя') }}</span><input v-model="name" autocomplete="username" required autofocus></label>
       <label class="field"><span>{{ tx('Password', 'Пароль') }}</span><input v-model="password" type="password" autocomplete="current-password" required></label>
@@ -66,7 +66,7 @@ async function logout() { try { await session.logout(); } catch (e) { error.valu
   <template v-else>
     <a class="skip" href="#main" @click.prevent="skipToMain">{{ tx('Skip to content','К содержимому') }}</a>
     <aside class="sidebar">
-      <RouterLink class="brand" to="/" aria-label="TorrentWatch"><img src="/mark.svg" width="37" height="37" alt=""><span>Torrent<span>Watch</span></span></RouterLink>
+      <RouterLink class="brand" to="/" aria-label="TorrentWatcher"><img src="/mark.svg" width="37" height="37" alt=""><span>Torrent<span>Watcher</span></span></RouterLink>
       <nav :aria-label="tx('Workspace navigation', 'Навигация')">
         <template v-for="section in sections" :key="section.title">
           <div class="nav-section">{{ section.title }}</div>
@@ -84,20 +84,20 @@ async function logout() { try { await session.logout(); } catch (e) { error.valu
     </aside>
     <div class="workspace">
       <header class="topbar">
-        <div class="breadcrumb"><span>TorrentWatch</span><Icon name="caret"/><strong>{{ t(String(route.name ?? 'overview')) }}</strong></div>
+        <div class="breadcrumb"><span>TorrentWatcher</span><Icon name="caret"/><strong>{{ t(String(route.name ?? 'overview')) }}</strong></div>
         <div class="top-actions">
           <label class="language-picker"><span class="sr-only">{{ tx('Language','Язык') }}</span>
             <select v-model="preferences.locale.value"><option value="ru">RU</option><option value="en">EN</option></select>
           </label>
-          <button class="icon-button help-button" type="button" :aria-label="tx('How TorrentWatch works','Как работает TorrentWatch')" :title="tx('Help','Справка')" @click="help = true"><Icon name="help"/></button>
+          <button class="icon-button help-button" type="button" :aria-label="tx('How TorrentWatcher works','Как работает TorrentWatcher')" :title="tx('Help','Справка')" @click="help = true"><Icon name="help"/></button>
         </div>
       </header>
       <main id="main" tabindex="-1"><p v-if="error" class="problem" role="alert">{{ error }}</p><RouterView :key="String(route.name)"/></main>
     </div>
   </template>
-  <Modal v-if="help" :title="tx('How TorrentWatch works','Как работает TorrentWatch')" @close="help = false">
+  <Modal v-if="help" :title="tx('How TorrentWatcher works','Как работает TorrentWatcher')" @close="help = false">
     <div class="dialog-body help-copy">
-      <p>{{ tx('TorrentWatch matches each torrent to its RuTracker topic by the URL in the torrent comment and checks the tracker on every assigned qBittorrent client independently.', 'TorrentWatch находит тему RuTracker по ссылке в комментарии торрента и проверяет трекер отдельно на каждом назначенном клиенте qBittorrent.') }}</p>
+      <p>{{ tx('TorrentWatcher matches each torrent to its RuTracker topic by the URL in the torrent comment and checks the tracker on every assigned qBittorrent client independently.', 'TorrentWatcher находит тему RuTracker по ссылке в комментарии торрента и проверяет трекер отдельно на каждом назначенном клиенте qBittorrent.') }}</p>
       <p>{{ tx('Only an explicit Not Registered answer from an allowed tracker domain starts a replacement. Timeouts, authentication errors and offline clients only produce warnings.', 'Замену запускает только явный ответ Not Registered от разрешённого домена трекера. Таймауты, ошибки авторизации и недоступный клиент дают только предупреждения.') }}</p>
       <p>{{ tx('A replacement is found through Prowlarr for the exact topic, added stopped with the same path, category and tags, hash-checked and only then started.', 'Замена ищется через Prowlarr по точной теме, добавляется на паузе с тем же путём, категорией и метками, проходит хеш-проверку и только потом запускается.') }}</p>
       <p><strong>{{ tx('Downloaded files are never deleted.', 'Скачанные файлы никогда не удаляются.') }}</strong> {{ tx('The previous torrent is kept stopped or, if you choose, only its entry is removed.', 'Старая раздача остаётся на паузе или, если выбрано, удаляется только её запись.') }}</p>

@@ -34,6 +34,9 @@ class ConfigSerializer(serializers.ModelSerializer):
 
 
 class ClientSerializer(ConfigSerializer):
+    # CharField instead of URLField: Django's URLValidator rejects single-label hosts
+    # such as Docker service names (http://qbittorrent:8080). endpoint() validates instead.
+    base_url = serializers.CharField(max_length=500, trim_whitespace=True)
     password = serializers.CharField(
         required=False, allow_blank=True, write_only=True, trim_whitespace=False, max_length=1000
     )
@@ -73,6 +76,7 @@ class ClientSerializer(ConfigSerializer):
 
 
 class ProwlarrSerializer(ConfigSerializer):
+    base_url = serializers.CharField(max_length=500, allow_blank=True, required=False, trim_whitespace=True)
     api_key = serializers.CharField(required=False, allow_blank=True, write_only=True, max_length=500)
     has_key = serializers.SerializerMethodField()
     timeout = serializers.IntegerField(min_value=2, max_value=60, required=False)

@@ -104,3 +104,27 @@ class DomainTests(SimpleTestCase):
         ):
             with self.subTest(payload=payload[:50]), self.assertRaises(DomainError):
                 parse_torrent(payload)
+
+
+class EndpointSerializerTests(SimpleTestCase):
+    def test_docker_service_names_are_accepted(self):
+        from monitor.serializers import ClientSerializer, ProwlarrSerializer
+
+        client = ClientSerializer(data={"base_url": "http://qbittorrent:8080/"}, partial=True)
+        self.assertTrue(client.is_valid(), client.errors)
+        self.assertEqual(client.validated_data["base_url"], "http://qbittorrent:8080")
+        prowlarr = ProwlarrSerializer(data={"base_url": "http://prowlarr:9696"}, partial=True)
+        self.assertTrue(prowlarr.is_valid(), prowlarr.errors)
+        self.assertEqual(prowlarr.validated_data["base_url"], "http://prowlarr:9696")
+
+    def test_unsafe_endpoints_are_rejected(self):
+        from monitor.serializers import ClientSerializer
+
+        for url in (
+            "ftp://qbittorrent:8080",
+            "http://user:pass@qbittorrent",
+            "http://qbittorrent/?a=1",
+            "qbittorrent",
+        ):
+            with self.subTest(url=url):
+                self.assertFalse(ClientSerializer(data={"base_url": url}, partial=True).is_valid())

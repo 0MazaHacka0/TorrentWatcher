@@ -96,6 +96,7 @@ class FakeQB:
         self.add_failure = False
         self.ignored_add = False
         self.extra_trackers = []
+        self.login_no_content = False
         self.mutations = []
         self.rows = {}
         self.torrents = {}
@@ -138,7 +139,8 @@ class FakeQB:
         if action == "auth/login":
             fields = parse_qs(message.decode())
             if fields.get("username") == [self.username] and fields.get("password") == [self.password]:
-                return 200, {"Set-Cookie": "SID=fake-session; Path=/"}, b"Ok."
+                cookie = {"Set-Cookie": "SID=fake-session; Path=/"}
+                return (204, cookie, b"") if self.login_no_content else (200, cookie, b"Ok.")
             return 200, {}, b"Fails."
         if headers.get("Cookie") != "SID=fake-session":
             return 403, {}, b""

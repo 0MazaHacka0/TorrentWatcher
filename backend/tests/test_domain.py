@@ -128,3 +128,40 @@ class EndpointSerializerTests(SimpleTestCase):
         ):
             with self.subTest(url=url):
                 self.assertFalse(ClientSerializer(data={"base_url": url}, partial=True).is_valid())
+
+
+class QBittorrentLoginTests(SimpleTestCase):
+    def connect(self, fake, password=None):
+        from types import SimpleNamespace
+
+        from monitor.adapters import QBittorrent
+        from monitor.security import encrypt
+        from tests.fixtures import service
+
+        with service(fake.respond) as url:
+            config = SimpleNamespace(
+                pk="fake-client",
+                base_url=url + "/qbt",
+                username=fake.username,
+                password_cipher=encrypt(password or fake.password),
+                timeout=5,
+                tls_verify=True,
+            )
+            with QBittorrent(config) as client:
+                return client.version
+
+    def test_login_with_ok_body_and_with_no_content(self):
+        from tests.fixtures import FakeQB
+
+        for no_content in (False, True):
+            with self.subTest(no_content=no_content):
+                fake = FakeQB()
+                fake.login_no_content = no_content
+                self.assertEqual(self.connect(fake), "v5.1.2")
+
+    def test_wrong_password_is_rejected(self):
+        from tests.fixtures import FakeQB
+
+        with self.assertRaises(DomainError) as caught:
+            self.connect(FakeQB(), password="wrong")
+        self.assertEqual(caught.exception.code, "AUTH_ERROR")

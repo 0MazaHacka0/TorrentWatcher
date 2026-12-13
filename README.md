@@ -17,6 +17,8 @@ docker compose exec api python manage.py tw_user admin
 
 По умолчанию compose берёт готовые образы `atomicpowerman/torrentwatch-backend` и `atomicpowerman/torrentwatch-frontend` с тегом `latest`. Чтобы закрепить версию, укажи в `.env` `TW_VERSION=1.0.0`. Чтобы собрать образы из исходников, запусти `docker compose up -d --build`: локальная сборка получит то же имя образа и заменит скачанный. Для доступа с другой машины оставь порт на loopback и используй SSH-туннель либо свой HTTPS reverse proxy.
 
+Контейнеры разделены на две сети. `internal` (`internal: true`) не имеет выхода наружу: в ней только `db`, `redis`, `migrate` и `beat`, а PostgreSQL и Redis недоступны ни с хоста, ни из других проектов. `egress` даёт исходящий доступ `api` и `worker` (qBittorrent, Prowlarr, трекер, Telegram) и публикует порт `web`. Если qBittorrent запущен в другом compose-проекте и должен быть доступен по имени `http://qbittorrent:8080`, подключи `api` и `worker` к его сети через `compose.override.yml` с внешней сетью (`external: true`).
+
 ## Образы Docker Hub
 
 Workflow `.github/workflows/ci.yml` после успешных проверок backend и frontend собирает два образа для `linux/amd64` и `linux/arm64`: `<namespace>/torrentwatch-backend` (API, worker, beat, migrate) и `<namespace>/torrentwatch-frontend` (nginx + Vue). В pull request образы только собираются. Push в Docker Hub выполняется из `master` (теги `master`, `latest` и `sha-<commit>`) и из тегов `vX.Y.Z` (теги `X.Y.Z` и `X.Y`; `latest` релизом не переставляется). Namespace по умолчанию — `atomicpowerman`.

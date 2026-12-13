@@ -111,7 +111,10 @@ class QBittorrent:
                         "password": decrypt(self.config.password_cipher).decode(),
                     },
                 )
-                if result.strip() != b"Ok.":
+                # qBittorrent < 5.1 answers 200 "Ok."; newer releases answer 204 with an empty body.
+                # A wrong password is "Fails." (or 401/403, raised by read_response). An empty reply
+                # without a session is caught by the authenticated app/version call below.
+                if result.strip() not in {b"Ok.", b""}:
                     raise DomainError("AUTH_ERROR", "qBittorrent rejected the username or password.")
             self.version = self.call("app/version").decode("ascii", "replace").strip()
             self.api_version = self.call("app/webapiVersion").decode("ascii", "replace").strip()

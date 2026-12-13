@@ -24,6 +24,7 @@ services:
   db:
     image: postgres:16-alpine
     restart: unless-stopped
+    networks: [internal]
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-torrentwatch}
       POSTGRES_USER: ${POSTGRES_USER:-torrentwatch}
@@ -38,6 +39,7 @@ services:
   redis:
     image: redis:7.4-alpine
     restart: unless-stopped
+    networks: [internal]
     command: ["redis-server", "--appendonly", "yes", "--save", ""]
     volumes:
       - redis_data:/data
@@ -49,6 +51,7 @@ services:
   migrate:
     <<: *backend
     command: ["python", "manage.py", "migrate", "--noinput"]
+    networks: [internal]
     depends_on:
       db:
         condition: service_healthy
@@ -56,6 +59,7 @@ services:
   api:
     <<: *backend
     restart: unless-stopped
+    networks: [internal, egress]
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -70,6 +74,7 @@ services:
     <<: *backend
     command: ["celery", "-A", "config", "worker", "--loglevel=INFO", "--concurrency=2"]
     restart: unless-stopped
+    networks: [internal, egress]
     stop_grace_period: 45s
     depends_on:
       migrate:
@@ -80,6 +85,7 @@ services:
     <<: *backend
     command: ["celery", "-A", "config", "beat", "--loglevel=INFO", "--schedule=/tmp/torrentwatch-beat"]
     restart: unless-stopped
+    networks: [internal]
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -91,6 +97,7 @@ services:
       context: .
       target: frontend
     restart: unless-stopped
+    networks: [egress]
     depends_on:
       api:
         condition: service_healthy
@@ -101,6 +108,12 @@ services:
       interval: 15s
       timeout: 4s
       retries: 8
+networks:
+  # Service-to-service traffic only: no route outside the host, no published ports.
+  internal:
+    internal: true
+  # Outbound access (download clients, Prowlarr, trackers, Telegram) and the published web port.
+  egress: {}
 volumes:
   postgres_data:
   redis_data:

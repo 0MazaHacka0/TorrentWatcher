@@ -124,6 +124,11 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": 30.0,
         "options": {"expires": 25},
     },
+    "sync-tracker-topics": {
+        "task": "monitor.sync_tracker",
+        "schedule": 60.0,
+        "options": {"expires": 55},
+    },
 }
 CACHES = {
     "default": (

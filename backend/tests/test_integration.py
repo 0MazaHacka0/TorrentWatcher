@@ -13,7 +13,7 @@ from monitor.engine import process
 from monitor.models import Binding, Client, Delivery, Event, Fallback, Job, Policy, Prowlarr, Telegram, Topic
 from monitor.security import encrypt
 from monitor.services import config, enqueue
-from monitor.sync import sync_client_states
+from monitor.sync import sync_client_states, sync_tracker_topics
 from monitor.tasks import dispatch
 from tests.fixtures import OTHER_TOPIC, TOPIC, TRACKER, FakeProwlarr, FakeQB, fixture, service
 
@@ -146,6 +146,32 @@ class WorkflowTests(TestCase):
         self.assertTrue(job.detail["overwrite_accepted"])
         self.assertEqual([action for action, _ in self.nas.mutations], ["stop", "add", "recheck", "start"])
         self.assertEqual(self.nas.rows[self.nas.old.hash]["state"], "stoppedUP")
+
+    def test_auto_layout_changes_apply_resized_files_without_approval(self):
+        self.source.rows = [(TOPIC, fixture(files=[(b"sample.iso", 20000), (b"notes.txt", 75)]))]
+        self.patch("settings", {"auto_layout_changes": True, "policy": "manual"})
+        self.assertEqual(self.execute_job().state, "awaiting_approval")
+        Job.objects.update(state="rejected")
+        self.source.rows = [(TOPIC, fixture(files=[(b"sample.iso", 30000)]))]
+        self.patch("settings", {"policy": "auto"})
+        job = self.execute_job()
+        self.assertEqual(job.state, "succeeded", job.detail)
+        self.assertTrue(job.detail["layout_auto"])
+        self.assertFalse(job.detail.get("approved"))
+        self.assertEqual(job.detail["overwrites"], ["Archive/sample.iso"])
+        self.assertEqual([action for action, _ in self.nas.mutations], ["stop", "add", "recheck", "start"])
+        self.assertEqual(self.nas.rows[self.nas.old.hash]["state"], "stoppedUP")
+        self.assertTrue(Event.objects.filter(job=job, message__contains="automatically").exists())
+
+    def test_plan_waits_for_approval_only_under_manual_policy(self):
+        self.patch("settings", {"policy": "manual"})
+        job = self.execute_job(kind="plan")
+        self.assertEqual(job.state, "awaiting_approval")
+        self.assertFalse(self.nas.mutations)
+        self.post(f"jobs/{job.pk}/reject")
+        self.patch("settings", {"policy": "auto"})
+        self.assertEqual(self.execute_job(kind="plan").state, "succeeded")
+        self.assertEqual([action for action, _ in self.nas.mutations], ["stop", "add", "recheck", "start"])
 
     def test_old_layout_conflict_failure_does_not_block_a_new_review(self):
         self.source.rows = [(TOPIC, fixture(files=[(b"sample-v2.iso", 16384)]))]
@@ -427,16 +453,62 @@ class WorkflowTests(TestCase):
         self.assertEqual(self.execute_job().detail["error_code"], "PATH_IN_USE")
         self.assertFalse(self.nas.mutations)
         del self.nas.rows[foreign.hash]
+        self.assertEqual(self.execute_job(kind="plan").detail["error_code"], "PATH_IN_USE")
+        self.assertEqual(self.patch("settings", {"ignore_stopped_topic_overlap": True}).status_code, 200)
         self.nas.rows[stale.hash]["state"] = "uploading"
         self.assertEqual(self.execute_job(kind="plan").detail["error_code"], "PATH_IN_USE")
         self.nas.rows[stale.hash]["state"] = "stoppedUP"
         job = self.execute_job(kind="plan")
-        self.assertEqual(job.state, "awaiting_approval", job.detail)
-        self.assertEqual(self.post(f"jobs/{job.pk}/approve").status_code, 202)
-        process(job.pk)
-        job.refresh_from_db()
         self.assertEqual(job.state, "succeeded", job.detail)
         self.assertEqual(self.nas.rows[stale.hash]["state"], "stoppedUP")
+
+    def test_torrent_without_root_folder_blocks_only_when_its_files_reach_the_target(self):
+        loose = self.nas.add_existing(
+            fixture(comment=OTHER_TOPIC, name=b"Loose", changes={b"source": b"loose"}), state="missingFiles"
+        )
+        self.nas.rows[loose.hash]["content_path"] = self.nas.path
+        self.patch("settings", {"policy": "manual"})
+        job = self.execute_job(kind="plan")
+        self.assertEqual(job.state, "awaiting_approval", job.detail)
+        self.post(f"jobs/{job.pk}/reject")
+        intruder = self.nas.add_existing(
+            fixture(comment=OTHER_TOPIC, changes={b"source": b"intruder"}), state="missingFiles"
+        )
+        self.nas.rows[intruder.hash]["content_path"] = self.nas.path
+        self.assertEqual(self.execute_job(kind="plan").detail["error_code"], "PATH_IN_USE")
+        self.assertFalse(self.nas.mutations)
+
+    def test_stopped_previous_is_started_only_with_explicit_setting(self):
+        self.nas.rows[self.nas.old.hash]["state"] = "stoppedUP"
+        job = self.execute_job(kind="plan")
+        self.assertEqual(job.state, "succeeded", job.detail)
+        self.assertEqual([action for action, _ in self.nas.mutations], ["add", "recheck"])
+        self.assertEqual(self.nas.rows[job.target_hash]["state"], "stoppedDL")
+
+    def test_start_after_verify_starts_replacement_of_stopped_torrent(self):
+        self.patch("settings", {"start_after_verify": True})
+        self.nas.rows[self.nas.old.hash]["state"] = "stoppedUP"
+        job = self.execute_job(kind="plan")
+        self.assertEqual(job.state, "succeeded", job.detail)
+        self.assertEqual([action for action, _ in self.nas.mutations], ["add", "recheck", "start"])
+        self.assertEqual(self.nas.rows[self.nas.old.hash]["state"], "stoppedUP")
+
+    def test_tracker_sync_uses_prowlarr_search_without_downloads(self):
+        missing = Topic.objects.create(
+            external_id="999", url=TOPIC.replace("6781234", "999"), title="Removed topic"
+        )
+        self.assertEqual(sync_tracker_topics(), 2)
+        self.topic.refresh_from_db()
+        missing.refresh_from_db()
+        self.assertTrue(self.topic.tracker_exists)
+        self.assertEqual(self.topic.tracker_registered_at.isoformat(), "2026-12-10T08:00:00+00:00")
+        self.assertIsNotNone(self.topic.tracker_checked_at)
+        self.assertFalse(missing.tracker_exists)
+        self.assertIsNone(missing.tracker_registered_at)
+        self.assertFalse(any("/download" in path for path in self.source.requests))
+        data = self.web.get(f"/api/v1/releases/{self.topic.pk}").json()
+        self.assertTrue(data["tracker_exists"])
+        self.assertEqual(self.nas.mutations, [])
 
     def test_install_missing_requires_a_separate_approval(self):
         self.nas.rows.clear()

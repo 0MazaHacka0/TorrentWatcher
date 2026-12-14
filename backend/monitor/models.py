@@ -22,6 +22,14 @@ class GlobalConfig(models.Model):
     id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
     policy = models.CharField(choices=Policy, max_length=16, default=Policy.NOTIFY)
     remove_old = models.BooleanField(default=False)
+    # Skip PATH_IN_USE for stopped torrents whose comment names the same tracker topic.
+    ignore_stopped_topic_overlap = models.BooleanField(default=False)
+    # Explicit permission to start a verified replacement whose predecessor was stopped.
+    start_after_verify = models.BooleanField(default=False)
+    # Automatic policy only: apply removed, renamed and resized files without approval.
+    auto_layout_changes = models.BooleanField(default=False)
+    # Look up topic existence and registration time through the Prowlarr indexer search.
+    tracker_info_enabled = models.BooleanField(default=True)
     checks_enabled = models.BooleanField(default=True)
     check_minutes = models.PositiveIntegerField(default=10)
     sync_minutes = models.PositiveIntegerField(default=5)
@@ -73,6 +81,11 @@ class Topic(UUIDModel):
     policy = models.CharField(choices=Policy, max_length=16, blank=True)
     interval = models.PositiveIntegerField(null=True, blank=True)
     cron = models.CharField(max_length=100, blank=True)
+    # Public tracker data; informational only, never a replacement trigger.
+    tracker_exists = models.BooleanField(null=True, blank=True)
+    tracker_hash = models.CharField(max_length=64, blank=True)
+    tracker_registered_at = models.DateTimeField(null=True, blank=True)
+    tracker_checked_at = models.DateTimeField(null=True, blank=True)
 
 
 class Binding(UUIDModel):

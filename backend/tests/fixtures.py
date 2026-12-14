@@ -224,6 +224,7 @@ class FakeProwlarr:
         self.base = ""
         self.rows = rows if rows is not None else [(TOPIC, fixture(new=True))]
         self.requests = []
+        self.publish_date = "2026-12-10T08:00:00Z"
 
     def respond(self, method, address, headers, message):
         parsed = urlsplit(address)
@@ -237,7 +238,12 @@ class FakeProwlarr:
                 200,
                 {},
                 [
-                    {"indexerId": 7, "infoUrl": url, "downloadUrl": self.base + f"/7/download?link={offset}"}
+                    {
+                        "indexerId": 7,
+                        "infoUrl": url,
+                        "downloadUrl": self.base + f"/7/download?link={offset}",
+                        "publishDate": self.publish_date,
+                    }
                     for offset, (url, _) in enumerate(self.rows)
                 ],
             )

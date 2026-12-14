@@ -20,6 +20,8 @@ export type Binding = {
 export type Topic = {
   id: string; external_id: string; url: string; title: string; enabled: boolean; policy: Policy;
   interval: number | null; cron: string; bindings: Binding[];
+  readonly tracker_exists: boolean | null; readonly tracker_hash: string;
+  readonly tracker_registered_at: string | null; readonly tracker_checked_at: string | null;
 };
 export type Event = {
   id: string; created_at: string; level: string; source: string; message: string; code: string;
@@ -51,7 +53,7 @@ export type Telegram = {
   token?: string; enabled: boolean; chat_id: string; thread_id: number | null; events: string[]; has_token: boolean;
 };
 export type Settings = {
-  policy: Policy; remove_old: boolean; checks_enabled: boolean; check_minutes: number; sync_minutes: number; confirmation_checks: number;
+  policy: Policy; remove_old: boolean; ignore_stopped_topic_overlap: boolean; start_after_verify: boolean; auto_layout_changes: boolean; tracker_info_enabled: boolean; checks_enabled: boolean; check_minutes: number; sync_minutes: number; confirmation_checks: number;
   timezone: string; log_retention_days: number; topic_hosts: string[]; announce_hosts: string[]; auxiliary_hosts: string[];
   readonly allowed_announce_domains: string[]; readonly allowed_auxiliary_hosts: string[];
 };

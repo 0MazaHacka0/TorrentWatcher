@@ -238,6 +238,13 @@ class Candidate:
     source: str
 
 
+@dataclass(frozen=True)
+class TrackerTopic:
+    exists: bool
+    info_hash: str = ""
+    registered: str = ""
+
+
 class ProwlarrAPI:
     def __init__(self, config):
         if not config.base_url or not config.secret_cipher:
@@ -325,6 +332,38 @@ class ProwlarrAPI:
         if current in candidates:
             raise DomainError("NO_NEW_VERSION", "The source returned the active info hash.")
         return next(iter(candidates.values()))
+
+    def topic_info(self, topic, query, settings) -> TrackerTopic:
+        """Search the indexer for the exact topic ID; no torrent file is downloaded.
+
+        A topic absent from the results was not found by this search, which is reported as such.
+        """
+        if self.indexer < 1:
+            raise DomainError("INDEXER_REQUIRED", "Select the RuTracker indexer in Prowlarr settings.")
+        params = {"indexerIds": self.indexer, "type": "search", "query": query[:180], "limit": 100}
+        with self.client() as http:
+            rows = decode_json(read_response(http, "GET", self.base + "/api/v1/search", params=params), list)
+        matches = [
+            row
+            for row in rows
+            if isinstance(row, dict)
+            and row.get("indexerId") == self.indexer
+            and parse_topic(row.get("infoUrl") or row.get("commentUrl"), settings.topic_hosts)
+            == topic.external_id
+        ]
+        if not matches:
+            return TrackerTopic(exists=False)
+        dates = sorted(value for row in matches if isinstance(value := row.get("publishDate"), str) and value)
+        hashes = {
+            value.lower()
+            for row in matches
+            if isinstance(value := row.get("infoHash"), str) and re.fullmatch(r"[0-9A-Fa-f]{40}", value)
+        }
+        return TrackerTopic(
+            exists=True,
+            info_hash=next(iter(hashes)) if len(hashes) == 1 else "",
+            registered=dates[-1] if dates else "",
+        )
 
 
 class TorrentLink(HTMLParser):

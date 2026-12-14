@@ -7,7 +7,7 @@ const tones: Record<string,string> = {
   error:'red', unreachable:'amber', warning:'amber', awaiting_approval:'amber', uncertain:'red',
   mixed:'amber', cleanup_pending:'amber', running:'blue', queued:'blue', info:'blue', auth_error:'red',
   seeding:'teal', downloading:'blue', stalled:'amber', checking:'amber', moving:'blue', queued_torrent:'blue',
-  torrent_error:'red', missing_files:'red',
+  torrent_error:'red', missing_files:'red', tracker_registered:'teal', tracker_absent:'red', tracker_updated:'amber',
 };
 const tone = computed(() => tones[props.state] ?? 'muted');
 </script>

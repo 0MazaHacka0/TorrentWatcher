@@ -176,6 +176,16 @@ function saveSettings() {
             <label class="policy-option"><input v-model="settings.remove_old" type="radio" name="remove_old" :value="true" :disabled="busy">
               <span><strong>{{ tx('Remove the previous torrent entry','Удалять старую запись') }}</strong><small>{{ tx('Removes only the entry after verification. Downloaded files are always kept.', 'Удаляется только запись после проверки. Скачанные файлы всегда сохраняются.') }}</small></span></label>
           </fieldset>
+          <label class="toggle-row"><span><strong>{{ tx('Ignore path overlap with stopped torrents of the same topic','Игнорировать пересечение путей с остановленными раздачами той же темы') }}</strong>
+            <small>{{ tx('A torrent whose comment links to the same tracker topic and that is stopped does not block the update. Active torrents and torrents of other topics still block it. Do not start such a torrent while the update runs.', 'Остановленная раздача, у которой в комментарии ссылка на ту же тему трекера, не блокирует обновление. Активные раздачи и раздачи других тем по-прежнему блокируют. Не запускайте такую раздачу во время обновления.') }}</small></span>
+            <input v-model="settings.ignore_stopped_topic_overlap" class="switch" type="checkbox" :disabled="busy"></label>
+          <label class="toggle-row"><span><strong>{{ tx('Start the replacement after verification','Запускать замену после проверки') }}</strong>
+            <small>{{ tx('Also start it when the previous torrent was stopped. Off: a stopped torrent is replaced by a stopped one.', 'Запускать и тогда, когда старая раздача была остановлена. Если выключено, остановленная раздача заменяется остановленной.') }}</small></span>
+            <input v-model="settings.start_after_verify" class="switch" type="checkbox" :disabled="busy"></label>
+          <label class="toggle-row"><span><strong>{{ tx('Apply file layout changes automatically','Применять изменения состава файлов автоматически') }}</strong>
+            <small>{{ tx('Automatic policy only. Updates that remove, rename or resize existing files run without approval. Resized files are rewritten in place and the previous torrent will no longer verify them; it is kept stopped.', 'Только для политики «Автоматически». Обновления, которые удаляют, переименовывают или меняют размер существующих файлов, выполняются без подтверждения. Файлы с изменённым размером перезаписываются на месте, старая раздача больше не пройдёт их проверку и остаётся остановленной.') }}</small>
+            <small v-if="settings.auto_layout_changes" class="problem">{{ tx('Make sure you have a backup: overwritten data cannot be restored.', 'Убедитесь, что есть резервная копия: перезаписанные данные не восстановить.') }}</small></span>
+            <input v-model="settings.auto_layout_changes" class="switch" type="checkbox" :disabled="busy"></label>
           <div class="form-actions"><button class="button primary" :disabled="busy">{{ tx('Save policy','Сохранить политику') }}</button></div>
         </form>
       </section>
@@ -183,6 +193,9 @@ function saveSettings() {
         <div class="panel-heading"><div class="sim-heading"><span class="glyph metric-icon teal"><Icon name="clock"/></span>
           <div><h2>{{ tx('Monitoring schedule','Расписание проверок') }}</h2><p>{{ tx('How often trackers are checked and how long events are kept.', 'Как часто проверяются трекеры и сколько хранится журнал.') }}</p></div></div></div>
         <form class="form-body" @submit.prevent="saveSettings">
+          <label class="toggle-row"><span><strong>{{ tx('Read topic data from the tracker','Получать данные тем с трекера') }}</strong>
+            <small>{{ tx('Whether the topic is found and when its torrent was registered, through the Prowlarr indexer search once per tracker check interval. Informational only; it never starts an update.', 'Найдена ли тема и когда обновлена раздача: поиск через индексатор Prowlarr раз в интервал проверки трекера. Только для информации, замену не запускает.') }}</small></span>
+            <input v-model="settings.tracker_info_enabled" class="switch" type="checkbox"></label>
           <label class="toggle-row"><span><strong>{{ tx('Run scheduled checks','Проверки по расписанию') }}</strong><small>{{ tx('Manual checks stay available when this is off.', 'Ручные проверки доступны и при отключении.') }}</small></span><input v-model="settings.checks_enabled" class="switch" type="checkbox"></label>
           <div class="form-grid">
             <label class="field"><span>{{ tx('Tracker check, minutes','Проверка трекера, минуты') }}</span><input v-model.number="settings.check_minutes" type="number" min="1" max="10080" required></label>

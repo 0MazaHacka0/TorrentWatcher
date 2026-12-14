@@ -8,10 +8,11 @@ from django.utils import timezone
 from .adapters import QBittorrent
 from .diagnostics import debug_event
 from .identity import QB_STATES, DomainError
-from .models import Binding
+from .models import Binding, Topic
 from .services import OPEN, client_offline, client_online, config, event, safe_snapshot
 
 SYNC_KEY = "client-state-sync"
+TRACKER_KEY = "tracker-topic-sync"
 HASHES_PER_REQUEST = 100
 
 
@@ -75,4 +76,55 @@ def sync_client_states() -> int:
                 item.active_hash: (rows.get(item.active_hash) or {}).get("state", "missing") for item in items
             },
         )
+    return updated
+
+
+TRACKER_TOPICS_PER_CYCLE = 50
+
+
+def tracker_due() -> bool:
+    """Search the indexer at most once per tracker check interval."""
+    return cache.add(TRACKER_KEY, timezone.now().isoformat(), max(config().check_minutes * 60 - 5, 60))
+
+
+def sync_tracker_topics() -> int:
+    """Store public tracker data for enabled topics. Informational; never starts a replacement."""
+    from django.db.models import F
+    from django.utils.dateparse import parse_datetime
+
+    from .adapters import ProwlarrAPI
+    from .models import Prowlarr
+
+    prowlarr = Prowlarr.objects.filter(pk=1, enabled=True).first()
+    if not prowlarr:
+        return 0
+    settings = config()
+    topics = Topic.objects.filter(enabled=True).order_by(F("tracker_checked_at").asc(nulls_first=True))
+    updated = 0
+    try:
+        source = ProwlarrAPI(prowlarr)
+    except DomainError as error:
+        debug_event("tracker.sync_failed", code=error.code)
+        return 0
+    for topic in topics[:TRACKER_TOPICS_PER_CYCLE]:
+        binding = topic.bindings.exclude(snapshot={}).first()
+        query = topic.title or (binding.snapshot.get("name", "") if binding else "")
+        if not query:
+            continue
+        try:
+            # Network call outside any transaction or global lock.
+            item = source.topic_info(topic, query, settings)
+        except DomainError as error:
+            debug_event("tracker.sync_failed", topic=topic.external_id, code=error.code)
+            if error.code in {"NETWORK_ERROR", "AUTH_ERROR", "RATE_LIMIT"}:
+                break
+            continue
+        registered = parse_datetime(item.registered) if item.registered else None
+        updated += Topic.objects.filter(pk=topic.pk).update(
+            tracker_exists=item.exists,
+            tracker_hash=item.info_hash,
+            tracker_registered_at=registered,
+            tracker_checked_at=timezone.now(),
+        )
+        debug_event("tracker.topic", topic=topic.external_id, exists=item.exists, registered=item.registered)
     return updated

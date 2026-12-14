@@ -246,10 +246,21 @@ class TopicSerializer(ScheduleSerializer):
             "policy",
             "interval",
             "cron",
+            "tracker_exists",
+            "tracker_hash",
+            "tracker_registered_at",
+            "tracker_checked_at",
             "bindings",
             "clients",
         ]
-        read_only_fields = ["external_id", "bindings"]
+        read_only_fields = [
+            "external_id",
+            "bindings",
+            "tracker_exists",
+            "tracker_hash",
+            "tracker_registered_at",
+            "tracker_checked_at",
+        ]
 
 
 class TelegramSerializer(ConfigSerializer):

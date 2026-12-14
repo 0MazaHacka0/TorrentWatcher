@@ -119,3 +119,13 @@ def sync_states():
 
     if config().checks_enabled and sync_due():
         sync_client_states()
+
+
+@shared_task(name="monitor.sync_tracker")
+def sync_tracker():
+    """Refresh public tracker data for topics; read-only towards clients and the tracker."""
+    from .sync import sync_tracker_topics, tracker_due
+
+    settings = config()
+    if settings.checks_enabled and settings.tracker_info_enabled and tracker_due():
+        sync_tracker_topics()

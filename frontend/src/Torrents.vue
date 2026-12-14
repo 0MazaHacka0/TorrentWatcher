@@ -8,7 +8,7 @@ import TopicTable from './TopicTable.vue';
 import UpdatePanel from './UpdatePanel.vue';
 import {api} from './api';
 import type {Binding, Client, Job, Page, Policy, Preview, Topic} from './api';
-import {announce, bindingStatus, label, percent, problem, size, speed, time, torrentState, tx, useSession} from './state';
+import {announce, bindingStatus, date, label, percent, problem, size, speed, time, torrentState, trackerState, tx, useSession} from './state';
 
 const session = useSession();
 const route = useRoute();
@@ -187,6 +187,13 @@ function commitImport() {
         <button class="button primary" :disabled="!available.length" @click="editBinding()"><Icon name="plus"/>{{ tx('Assign client','Назначить клиента') }}</button>
         <button class="button secondary danger" :disabled="busy" @click="unlink()">{{ tx('Unmonitor','Перестать отслеживать') }}</button>
       </div>
+      <dl v-if="current.tracker_checked_at" class="binding-meta">
+        <dt>{{ tx('On tracker','На трекере') }}</dt>
+        <dd><Badge :state="trackerState(current) || 'unknown'"/> <small>{{ tx('Prowlarr search','поиск Prowlarr') }}</small></dd>
+        <dt>{{ tx('Torrent registered','Раздача обновлена') }}</dt><dd>{{ date(current.tracker_registered_at) }}</dd>
+        <dt>{{ tx('Tracker hash','Хеш на трекере') }}</dt><dd class="mono">{{ current.tracker_hash || '—' }}</dd>
+        <dt>{{ tx('Tracker data read','Данные трекера прочитаны') }}</dt><dd>{{ time(current.tracker_checked_at) }}</dd>
+      </dl>
       <p v-if="dialogError" class="problem" role="alert">{{ dialogError }}</p>
       <p v-if="!current.bindings.length">{{ tx('Choose a client to match the existing torrent by its comment.','Назначьте клиента, чтобы найти раздачу по ссылке в комментарии.') }}</p>
       <section v-for="item in current.bindings" :key="item.id" class="binding-card">
@@ -209,7 +216,7 @@ function commitImport() {
           <RouterLink class="button secondary" :to="{path:'/updates', query:{binding:item.id}}"><Icon name="clock"/>{{ tx('History','История') }}</RouterLink>
           <template v-if="session.canWrite">
             <button class="button" :disabled="busy || !item.enabled" @click="queue(item,'check')"><Icon name="updates"/>{{ tx('Check','Проверить') }}</button>
-            <button class="button" :disabled="busy || !item.enabled || !item.active_hash" @click="queue(item,'plan-update')"><Icon name="play"/>{{ tx('Plan update','План замены') }}</button>
+            <button class="button" :disabled="busy || !item.enabled || !item.active_hash" :title="tx('Under the automatic policy the verified replacement runs immediately; otherwise it waits for approval.','При политике «Автоматически» проверенная замена выполняется сразу, иначе ждёт подтверждения.')" @click="queue(item,'plan-update')"><Icon name="play"/>{{ tx('Plan update','План замены') }}</button>
             <button v-if="!item.active_hash && item.state === 'missing'" class="button" :disabled="busy" @click="install(item)">{{ tx('Install missing','Установить') }}</button>
             <button class="button secondary" :disabled="busy" @click="editBinding(item)"><Icon name="edit"/>{{ tx('Edit','Изменить') }}</button>
             <button class="button secondary danger" :disabled="busy" @click="unlink(item)">{{ tx('Unlink','Отвязать') }}</button>

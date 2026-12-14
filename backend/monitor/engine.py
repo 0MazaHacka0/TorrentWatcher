@@ -122,20 +122,53 @@ def confirm_writers(job, api, snapshot, metadata):
         .values_list("previous_hash", flat=True)
     )
 
-    topic_hosts = config().topic_hosts
+    settings = config()
 
     def same_topic_stopped(client_api, row):
-        # A stopped earlier version of the same tracker topic does not write to the path.
+        # Optional: a stopped torrent of the same tracker topic does not write to the path.
         # Identity comes from the exact topic ID in its comment, never from the name.
-        if row.get("state") not in STOPPED:
+        ids: set[str] = set()
+        allowed = settings.ignore_stopped_topic_overlap and row.get("state") in STOPPED
+        if allowed:
+            comment = row.get("comment")
+            if not isinstance(comment, str) or not comment:
+                comment = client_api.properties(row["hash"]).get("comment", "")
+            ids = comment_topics(comment, settings.topic_hosts)
+            allowed = ids == {job.binding.topic.external_id}
+        debug_event(
+            "update.path_overlap_ignored" if allowed else "update.path_overlap",
+            info_hash=row.get("hash"),
+            state=row.get("state"),
+            comment_topics=sorted(ids),
+            option_enabled=settings.ignore_stopped_topic_overlap,
+        )
+        return allowed
+
+    def files_outside(client_api, row, content):
+        # A torrent without a root folder reports its save path as content path, which contains
+        # every other torrent in that directory. Its real file list decides whether it reaches
+        # into the target folder. Unknown or unreadable file lists keep the conflict.
+        if not target.startswith(content.rstrip("/") + "/") or not row.get("save_path"):
             return False
-        comment = row.get("comment")
-        if not isinstance(comment, str) or not comment:
-            comment = client_api.properties(row["hash"]).get("comment", "")
-        if comment_topics(comment, topic_hosts) != {job.binding.topic.external_id}:
+        base = path_key(row["save_path"])
+        try:
+            names = [item.get("name") for item in client_api.files(row["hash"])]
+        except DomainError:
             return False
-        debug_event("update.path_overlap_ignored", info_hash=row["hash"], state=row["state"])
-        return True
+        if not names or not all(
+            isinstance(name, str) and name and ".." not in name.replace("\\", "/").split("/")
+            for name in names
+        ):
+            return False
+        clear = not any(overlaps(target, base + "/" + name.replace("\\", "/")) for name in names)
+        debug_event(
+            "update.path_overlap_parent",
+            info_hash=row.get("hash"),
+            state=row.get("state"),
+            files=len(names),
+            conflict=not clear,
+        )
+        return clear
 
     def verify_client_rows(client_api, rows, local):
         for row in rows:
@@ -146,7 +179,9 @@ def confirm_writers(job, api, snapshot, metadata):
             content = row.get("content_path")
             if content:
                 guard(
-                    not overlaps(target, path_key(content)) or same_topic_stopped(client_api, row),
+                    not overlaps(target, path_key(content))
+                    or files_outside(client_api, row, path_key(content))
+                    or same_topic_stopped(client_api, row),
                     "PATH_IN_USE",
                     "Another torrent uses an overlapping content path.",
                 )
@@ -314,7 +349,8 @@ def prepare(job, api, settings, old, *, install=False, approval=True):
     old_files = files_map(api.files(old_hash), require_full=True) if old else {}
     diff = layout_diff(old_files, candidate.metadata)
     # Removed or renamed files stay on disk untouched; resized files are rewritten in place by
-    # qBittorrent. Either way the plan is never applied automatically.
+    # qBittorrent. Such a plan needs manual approval unless the operator enabled
+    # auto_layout_changes for the automatic policy (a documented deviation from the spec).
     layout_change = bool(old and (diff["removed"] or diff["changed"]))
     if old:
         verify_content_path(base["content_path"], base["save_path"], candidate.metadata.name, old_files)
@@ -338,12 +374,22 @@ def prepare(job, api, settings, old, *, install=False, approval=True):
     )
     job.target_blob = encrypt(candidate.payload)
     job.save()
-    if layout_change:
+    if layout_change and (approval or not settings.auto_layout_changes):
         return finish(
             job,
             "awaiting_approval",
             "APPROVAL",
             "The source removed, renamed or resized existing files. Review the file changes and approve.",
+        )
+    if layout_change:
+        job.detail["layout_auto"] = True
+        job.save(update_fields=["detail", "updated_at"])
+        event(
+            "warning",
+            "update",
+            f"Applying a file layout change automatically: {len(diff['removed'])} removed or renamed, "
+            f"{len(diff['changed'])} resized and rewritten in place.",
+            job=job,
         )
     if approval:
         return finish(
@@ -398,12 +444,14 @@ def apply(job, api, settings, old):
         "Updates are disabled for this assignment.",
     )
     guard(
-        not job.detail.get("layout_change") or job.detail.get("approved"),
+        not job.detail.get("layout_change") or job.detail.get("approved") or job.detail.get("layout_auto"),
         "APPROVAL_REQUIRED",
         "A file layout change requires manual approval.",
     )
     guard(
-        not job.detail.get("overwrites") or job.detail.get("overwrite_accepted"),
+        not job.detail.get("overwrites")
+        or job.detail.get("overwrite_accepted")
+        or job.detail.get("layout_auto"),
         "OVERWRITE_NOT_ACCEPTED",
         "Resized files would be rewritten. Approve with explicit overwrite acknowledgement.",
     )
@@ -525,7 +573,8 @@ def apply(job, api, settings, old):
     job.detail["verified"] = True
     job.detail["verified_reuse"] = sum(value["size"] for value in reused.values())
     job.save(update_fields=["detail", "updated_at"])
-    if not job.detail["was_stopped"]:
+    # A stopped predecessor stays stopped unless the operator explicitly allows the start.
+    if not job.detail["was_stopped"] or settings.start_after_verify:
         if previous:
             prior = expected(job, api, previous)
             guard(
@@ -722,7 +771,8 @@ def run_open_job(job):
             if not old:
                 return finish(job, "no_change", "MISSING", "No torrent matched on the assigned client.")
             if job.kind == "plan":
-                return prepare(job, api, settings, old)
+                # An operator-requested plan runs straight through under the automatic policy.
+                return prepare(job, api, settings, old, approval=policy(binding, settings) != Policy.AUTO)
             if binding.consecutive < settings.confirmation_checks:
                 return finish(job, "no_change", "CHECKED", "Tracker status recorded without updating.")
             event(

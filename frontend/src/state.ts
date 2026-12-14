@@ -48,6 +48,8 @@ const labels: Record<string, [string, string]> = {
   queued_torrent: ['Queued', 'В очереди'], checking: ['Checking', 'Проверка'], moving: ['Moving', 'Перемещается'],
   torrent_error: ['Client error', 'Ошибка клиента'], missing_files: ['Files missing', 'Нет файлов'],
   unassigned: ['No clients', 'Нет клиентов'],
+  tracker_registered: ['On tracker', 'Есть на трекере'], tracker_absent: ['Not found on tracker', 'Не найдена на трекере'],
+  tracker_updated: ['New version on tracker', 'На трекере новая версия'],
   manual: ['Require approval', 'После подтверждения'], auto: ['Automatic', 'Автоматически'],
   notify_only: ['Notify only', 'Только уведомления'], warning: ['Warning', 'Предупреждение'],
   error: ['Error', 'Ошибка'], info: ['Info', 'Информация'], success: ['Success', 'Успех'],
@@ -65,6 +67,11 @@ export function label(value?: string) {
 export function time(value?: string | null) {
   return value ? new Date(value).toLocaleString(preferences.locale.value === 'ru' ? 'ru-RU' : 'en-GB', {
     month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+  }) : '—';
+}
+export function date(value?: string | null) {
+  return value ? new Date(value).toLocaleString(preferences.locale.value === 'ru' ? 'ru-RU' : 'en-GB', {
+    year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
   }) : '—';
 }
 export function size(value?: number) {
@@ -115,6 +122,14 @@ export function topicStatus(topic: Topic) {
   return severity.find(state => states.includes(state)) ?? states[0];
 }
 
+/** Public tracker data for a topic; informational, never a replacement trigger. */
+export function trackerState(topic: Topic) {
+  if (topic.tracker_exists === false) return 'tracker_absent';
+  if (!topic.tracker_exists) return '';
+  const hashes = topic.bindings.map(item => item.active_hash).filter(Boolean);
+  if (topic.tracker_hash && hashes.length && !hashes.includes(topic.tracker_hash)) return 'tracker_updated';
+  return 'tracker_registered';
+}
 export const stages = ['resolving', 'validating', 'stop_old', 'add_new', 'recheck', 'start_new', 'retire'] as const;
 export const stageDetails: Record<string, [string, string]> = {
   resolving: ['Find the exact topic through Prowlarr', 'Точный поиск темы через Prowlarr'],

@@ -43,7 +43,7 @@ export type Job = {
 };
 export type Indexer = { id: number; name: string; enabled: boolean; protocol: string; redirect: boolean };
 export type PreviewItem = Snapshot & { hash: string; topic_ids: string[]; ambiguous: boolean };
-export type Preview = { items: PreviewItem[]; total: number; offset: number; next: number | null };
+export type Preview = { items: PreviewItem[]; total: number; hidden_stopped: number; offset: number; next: number | null };
 export type Prowlarr = {
   base_url: string; api_key?: string; has_key: boolean; enabled: boolean; indexer_id: number;
   tls_verify: boolean; timeout: number;

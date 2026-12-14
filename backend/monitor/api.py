@@ -24,7 +24,7 @@ from rest_framework.viewsets import ModelViewSet, ReadOnlyModelViewSet
 
 from .adapters import ProwlarrAPI, QBittorrent, resolve_fallback
 from .engine import path_key
-from .identity import HASH, DomainError, parse_topic
+from .identity import HASH, STOPPED, DomainError, parse_topic
 from .models import Binding, Client, Delivery, Event, Fallback, Job, Prowlarr, Telegram, Topic
 from .serializers import (
     BindingSerializer,
@@ -501,6 +501,7 @@ class PreviewInput(serializers.Serializer):
     client = serializers.UUIDField()
     offset = serializers.IntegerField(min_value=0, default=0)
     page_size = serializers.IntegerField(min_value=1, max_value=50, default=15)
+    include_stopped = serializers.BooleanField(default=False)
 
 
 class ImportInput(serializers.Serializer):
@@ -523,7 +524,8 @@ def import_preview(request):
     client = get_object_or_404(Client.objects.filter(enabled=True), pk=values["client"])
     settings = config()
     with QBittorrent(client) as api:
-        rows = api.info()
+        listed = api.info()
+        rows = [row for row in listed if values["include_stopped"] or row.get("state") not in STOPPED]
         offset = values["offset"]
         limit = offset + values["page_size"]
         preview = [
@@ -536,7 +538,13 @@ def import_preview(request):
                 counts[id_] > 1 for id_ in item["topic_ids"]
             )
     return Response(
-        {"items": preview, "total": len(rows), "offset": offset, "next": limit if limit < len(rows) else None}
+        {
+            "items": preview,
+            "total": len(rows),
+            "hidden_stopped": len(listed) - len(rows),
+            "offset": offset,
+            "next": limit if limit < len(rows) else None,
+        }
     )
 
 

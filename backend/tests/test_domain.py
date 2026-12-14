@@ -165,3 +165,26 @@ class QBittorrentLoginTests(SimpleTestCase):
         with self.assertRaises(DomainError) as caught:
             self.connect(FakeQB(), password="wrong")
         self.assertEqual(caught.exception.code, "AUTH_ERROR")
+
+    def test_network_error_names_service_and_reason(self):
+        from types import SimpleNamespace
+
+        from monitor.adapters import QBittorrent
+        from monitor.security import encrypt
+
+        config = SimpleNamespace(
+            pk="fake-client",
+            name="Remote NAS",
+            base_url="http://127.0.0.1:9",
+            username="user",
+            password_cipher=encrypt("fake-secret"),
+            timeout=2,
+            tls_verify=True,
+        )
+        with self.assertRaises(DomainError) as caught, QBittorrent(config):
+            pass
+        self.assertEqual(caught.exception.code, "NETWORK_ERROR")
+        self.assertEqual(
+            str(caught.exception),
+            "Could not communicate with qBittorrent Remote NAS: the connection was refused.",
+        )

@@ -29,6 +29,7 @@ const installDraft = ref({save_path:'', category:'', tags:''});
 const editing = ref(false);
 const importClient = ref('');
 const preview = ref<Preview>();
+const showStopped = ref(false);
 const checked = ref<string[]>([]);
 const available = computed(() => clients.value.filter(client => !current.value?.bindings.some(item => item.client === client.id)));
 
@@ -130,13 +131,13 @@ function queue(item: Binding, action: string, payload?: unknown) {
   });
 }
 function openImport() {
-  preview.value = undefined; checked.value = []; importClient.value = '';
+  preview.value = undefined; checked.value = []; importClient.value = ''; showStopped.value = false;
   open('import');
 }
 function previewImport(offset = 0) {
   void mutate(async () => {
     checked.value = [];
-    preview.value = await api<Preview>('imports/preview','POST',{client:importClient.value,offset,page_size:15});
+    preview.value = await api<Preview>('imports/preview','POST',{client:importClient.value,offset,page_size:15,include_stopped:showStopped.value});
   });
 }
 function commitImport() {
@@ -257,6 +258,9 @@ function commitImport() {
         <label class="field"><span>{{ tx('Client','Клиент') }}</span><select v-model="importClient" @change="preview = undefined; checked = []"><option value="">{{ tx('Select client','Выберите клиента') }}</option><option v-for="client in clients" :key="client.id" :value="client.id" :disabled="!client.enabled">{{ client.name }}</option></select></label>
         <button class="button import-preview" :disabled="busy || !importClient" @click="previewImport()">{{ tx('Preview','Предпросмотр') }}</button>
       </div>
+      <label class="toggle-row"><span><strong>{{ tx('Show stopped torrents','Показывать остановленные') }}</strong>
+        <small v-if="preview && !showStopped && preview.hidden_stopped">{{ tx('Hidden stopped torrents: ','Скрыто остановленных: ') }}{{ preview.hidden_stopped }}</small></span>
+        <input v-model="showStopped" class="switch" type="checkbox" :disabled="busy" @change="preview && previewImport()"></label>
       <p v-if="dialogError" class="problem" role="alert">{{ dialogError }}</p>
       <fieldset v-if="preview" class="check-list">
         <legend>{{ tx('Torrents on client','Торренты на клиенте') }} · {{ preview.total }}</legend>

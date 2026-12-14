@@ -27,7 +27,27 @@ TEXT_OPERATIONS = {
 LIST_OPERATIONS = {"torrents/info", "torrents/trackers", "torrents/files"}
 
 
-def read_response(client, method, url, limit=4 * 1024 * 1024, **kwargs):
+def network_reason(error: httpx.HTTPError) -> str:
+    """Short, secret-free cause of a transport failure."""
+    text = str(error).lower()
+    if isinstance(error, httpx.TimeoutException):
+        return "the request timed out"
+    if "certificate" in text or "ssl" in text or "tls" in text:
+        return "TLS verification failed"
+    if "name or service not known" in text or "nodename nor servname" in text or "getaddrinfo" in text:
+        return "the host name could not be resolved"
+    if "refused" in text:
+        return "the connection was refused"
+    if "unreachable" in text:
+        return "the network is unreachable"
+    if isinstance(error, httpx.RemoteProtocolError):
+        return "the connection was closed unexpectedly"
+    if isinstance(error, httpx.ConnectError):
+        return "the connection failed"
+    return "a transport error occurred"
+
+
+def read_response(client, method, url, limit=4 * 1024 * 1024, service="the configured service", **kwargs):
     try:
         with client.stream(method, url, **kwargs) as response:
             if response.is_redirect:
@@ -56,7 +76,15 @@ def read_response(client, method, url, limit=4 * 1024 * 1024, **kwargs):
                     raise DomainError("RESPONSE_TOO_LARGE", "The service response exceeds the size limit.")
             return bytes(output)
     except httpx.HTTPError as error:
-        raise DomainError("NETWORK_ERROR", "Could not communicate with the configured service.") from error
+        reason = network_reason(error)
+        debug_event(
+            "http.network_error",
+            service=service,
+            host=urlsplit(url).hostname or "",
+            error=type(error).__name__,
+            reason=reason,
+        )
+        raise DomainError("NETWORK_ERROR", f"Could not communicate with {service}: {reason}.") from error
 
 
 def decode_json(raw, expected):
@@ -132,7 +160,12 @@ class QBittorrent:
 
     def call(self, path, method="GET", **kwargs):
         result = read_response(
-            self.http, method, self.base + "/api/v2/" + path, extensions={"qb_operation": path}, **kwargs
+            self.http,
+            method,
+            self.base + "/api/v2/" + path,
+            service=f"qBittorrent {self.config.name}" if getattr(self.config, "name", "") else "qBittorrent",
+            extensions={"qb_operation": path},
+            **kwargs,
         )
         if debug_enabled():
             self.log_body(path, result)
@@ -262,7 +295,9 @@ class ProwlarrAPI:
 
     def indexers(self):
         with self.client() as http:
-            result = decode_json(read_response(http, "GET", self.base + "/api/v1/indexer"), list)
+            result = decode_json(
+                read_response(http, "GET", self.base + "/api/v1/indexer", service="Prowlarr"), list
+            )
         return [
             {
                 "id": row["id"],
@@ -301,7 +336,10 @@ class ProwlarrAPI:
             raise DomainError("INDEXER_REQUIRED", "Select the RuTracker indexer in Prowlarr settings.")
         params = {"indexerIds": self.indexer, "type": "search", "query": query[:180], "limit": 100}
         with self.client() as http:
-            rows = decode_json(read_response(http, "GET", self.base + "/api/v1/search", params=params), list)
+            rows = decode_json(
+                read_response(http, "GET", self.base + "/api/v1/search", params=params, service="Prowlarr"),
+                list,
+            )
             matches = [
                 row
                 for row in rows
@@ -316,7 +354,7 @@ class ProwlarrAPI:
             candidates = {}
             for row in matches:
                 target = self.download_url(row.get("downloadUrl"))
-                payload = read_response(http, "GET", target, limit=MAX_TORRENT)
+                payload = read_response(http, "GET", target, limit=MAX_TORRENT, service="Prowlarr")
                 parsed = parse_torrent(payload)
                 comments = comment_topics(parsed.comment, settings.topic_hosts)
                 if comments and comments != {topic.external_id}:
@@ -342,7 +380,10 @@ class ProwlarrAPI:
             raise DomainError("INDEXER_REQUIRED", "Select the RuTracker indexer in Prowlarr settings.")
         params = {"indexerIds": self.indexer, "type": "search", "query": query[:180], "limit": 100}
         with self.client() as http:
-            rows = decode_json(read_response(http, "GET", self.base + "/api/v1/search", params=params), list)
+            rows = decode_json(
+                read_response(http, "GET", self.base + "/api/v1/search", params=params, service="Prowlarr"),
+                list,
+            )
         matches = [
             row
             for row in rows
@@ -397,7 +438,7 @@ def resolve_fallback(config, topic, current, settings):
         with httpx.Client(
             timeout=20, trust_env=False, headers={"Cookie": decrypt(config.cookie_cipher).decode()}
         ) as http:
-            page = read_response(http, "GET", url)
+            page = read_response(http, "GET", url, service="RuTracker")
             parser = TorrentLink(url, topic.external_id)
             parser.feed(page.decode("cp1251", "replace"))
             if len(parser.links) != 1:
@@ -405,7 +446,12 @@ def resolve_fallback(config, topic, current, settings):
                     "FALLBACK_UNAVAILABLE", "No authorized download link appeared on the RuTracker topic."
                 )
             payload = read_response(
-                http, "GET", next(iter(parser.links)), limit=MAX_TORRENT, headers={"Referer": url}
+                http,
+                "GET",
+                next(iter(parser.links)),
+                limit=MAX_TORRENT,
+                service="RuTracker",
+                headers={"Referer": url},
             )
         metadata = parse_torrent(payload)
         if comment_topics(metadata.comment, settings.topic_hosts) != {topic.external_id}:

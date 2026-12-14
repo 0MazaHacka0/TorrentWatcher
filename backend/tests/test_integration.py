@@ -358,6 +358,14 @@ class WorkflowTests(TestCase):
             self.post("imports/preview", {"client": str(client.pk)}).json()["items"][0]["topic_ids"],
             ["6781234"],
         )
+        stopped = self.nas.add_existing(fixture(changes={b"private": 1}), state="stoppedUP")
+        listing = self.post("imports/preview", {"client": str(client.pk)}).json()
+        self.assertNotIn(stopped.hash, [item["hash"] for item in listing["items"]])
+        self.assertEqual((listing["total"], listing["hidden_stopped"]), (1, 1))
+        listing = self.post("imports/preview", {"client": str(client.pk), "include_stopped": True}).json()
+        self.assertIn(stopped.hash, [item["hash"] for item in listing["items"]])
+        self.assertEqual((listing["total"], listing["hidden_stopped"]), (2, 0))
+        del self.nas.rows[stopped.hash]
         payload = {"client": str(client.pk), "hashes": [self.nas.old.hash]}
         self.assertEqual(self.post("imports/commit", payload).json()["imported"], 1)
         self.assertEqual(self.post("imports/commit", payload).json()["imported"], 0)

@@ -8,7 +8,7 @@ import Icon from './Icon.vue';
 import Pipeline from './Pipeline.vue';
 import Modal from './Modal.vue';
 import Pagination from './Pagination.vue';
-import {announce, label, problem, size, time, tx, useSession} from './state';
+import {announce, label, percent, problem, size, time, tx, useSession} from './state';
 
 const route = useRoute();
 const session = useSession();
@@ -28,13 +28,14 @@ const actions: Record<string, [string,string]> = {
   cancel:['Cancel','Отменить'], reconcile:['Inspect both hashes','Сверить оба хеша'],
   rollback:['Discard staged entry','Убрать добавленную запись'], cleanup:['Retry old entry removal','Повторить удаление старой записи'],
   retry:['Retry from preflight','Повторить с проверки'], 'keep-old':['Keep previous entry','Оставить старую запись'],
+  'accept-replacement':['Accept replacement','Принять замену'],
 };
 const allowed = computed(() => {
   if (!session.canWrite || !selected.value?.binding) return [];
   const job = selected.value;
   if (job.state === 'awaiting_approval') return ['approve','reject'];
-  if (job.state === 'uncertain') return ['reconcile', ...(!['start_new','retire'].includes(job.stage) ? ['rollback'] : [])];
-  if (job.state === 'cleanup_pending') return ['cleanup','keep-old'];
+  if (job.state === 'uncertain') return ['reconcile', ...(job.target_hash ? ['accept-replacement'] : []), ...(!['start_new','retire'].includes(job.stage) ? ['rollback'] : [])];
+  if (job.state === 'cleanup_pending') return [...(job.detail.remove_old ? ['cleanup'] : []), 'keep-old'];
   if (job.state === 'queued' && !job.stage) return ['cancel'];
   if (['failed','cancelled'].includes(job.state) && job.kind !== 'install') return ['retry'];
   return [];
@@ -113,15 +114,24 @@ onUnmounted(() => clearInterval(timer));
           <ul><li v-for="file in selected.detail.diff[key]" :key="file">{{ file }}</li></ul>
         </details>
       </div>
+      <div v-if="selected.detail.reuse_mismatch?.length" class="binding-card" role="note">
+        <p><strong>{{ tx('The recheck did not confirm files that kept their path and size.','Проверка не подтвердила файлы, сохранившие путь и размер.') }}</strong>
+          {{ tx('Overwrite was accepted for this update, so qBittorrent downloads the differing pieces once the replacement runs. These files changed in the new version or share pieces with resized or added files. The previous torrent is kept stopped.','Для этого обновления разрешена перезапись, поэтому qBittorrent скачает отличающиеся части, когда замена будет запущена. Эти файлы изменились в новой версии или делят части с изменёнными или добавленными файлами. Старая раздача остаётся остановленной.') }}</p>
+        <details>
+          <summary>{{ tx('Files','Файлы') }} ({{ selected.detail.reuse_mismatch.length }} · {{ size(selected.detail.reuse_mismatch_bytes) }})</summary>
+          <ul><li v-for="file in selected.detail.reuse_mismatch" :key="file.name">{{ file.name }} · {{ percent(file.progress) }} · {{ size(file.size) }}</li></ul>
+        </details>
+      </div>
       <div v-if="selected.state === 'awaiting_approval' && selected.detail.layout_change" class="binding-card" role="note">
         <p><strong>{{ tx('The new version changes the file layout.','Новая версия меняет состав файлов.') }}</strong>
           {{ tx('Removed or renamed files stay on disk untouched; new files are downloaded next to them.','Удалённые и переименованные файлы остаются на диске без изменений, новые скачиваются рядом.') }}</p>
         <template v-if="overwrites.length">
-          <p class="problem">{{ tx('qBittorrent will rewrite the resized files listed under “Changed”. The previous torrent will no longer verify these files and is kept stopped; its entry is not removed.','qBittorrent перезапишет файлы с изменённым размером (список «Изменено»). Старая раздача больше не пройдёт проверку этих файлов и останется остановленной, её запись не удаляется.') }}</p>
+          <p class="problem">{{ tx('qBittorrent will rewrite the resized files listed under “Changed”. Files that keep their path and size but fail the recheck are downloaded again instead of stopping the update. The previous torrent will no longer verify these files and is kept stopped; its entry is not removed.','qBittorrent перезапишет файлы с изменённым размером (список «Изменено»). Файлы с прежними путём и размером, не прошедшие проверку, будут скачаны заново, обновление не остановится. Старая раздача больше не пройдёт проверку этих файлов и останется остановленной, её запись не удаляется.') }}</p>
           <div class="check-list"><label><input v-model="acceptOverwrite" type="checkbox">
-            {{ tx('I accept that these files will be overwritten or I have a backup.','Я согласен на перезапись этих файлов или у меня есть резервная копия.') }}</label></div>
+            {{ tx('I accept that these files and files failing the recheck will be overwritten, or I have a backup.','Я согласен на перезапись этих файлов и файлов, не прошедших проверку, или у меня есть резервная копия.') }}</label></div>
         </template>
       </div>
+      <p v-if="selected.state === 'uncertain' && selected.target_hash" class="subtle" role="note">{{ tx('“Accept replacement” is for a replacement you have already completed in qBittorrent. TorrentWatcher reads both torrents and moves this client to the new hash only if it is fully downloaded, not checking or in error, keeps the planned save path, category and tags, and the previous torrent is stopped or removed. Nothing is started, stopped or removed; the previous entry is kept.','«Принять замену» — для замены, которую вы уже завершили в qBittorrent. TorrentWatcher читает обе раздачи и переводит назначение на новый хеш, только если она полностью загружена, не проверяется и без ошибки, сохраняет запланированные путь, категорию и метки, а старая раздача остановлена или удалена. Ничего не запускается, не останавливается и не удаляется; старая запись остаётся.') }}</p>
       <p v-if="jobError" class="problem" role="alert">{{ jobError }}</p>
       <div class="form-actions">
         <button v-for="name in allowed" :key="name" :class="['button',name === 'approve' ? 'primary' : 'secondary']" :disabled="busy || (name === 'approve' && overwrites.length > 0 && !acceptOverwrite)" @click="act(name)">{{ tx(...actions[name]) }}</button>

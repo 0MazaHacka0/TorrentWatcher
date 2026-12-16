@@ -27,8 +27,18 @@ from .services import (
 
 MUTATIONS = ("stop_old", "add_new", "recheck", "start_new", "retire", "rollback")
 READY_STATES = {"uploading", "stalledUP", "queuedUP", "forcedUP", "downloading", "stalledDL", "queuedDL"}
+ACCEPT_STATES = READY_STATES | STOPPED
 WAIT_SECONDS = 25
 RECHECK_SECONDS = 600
+
+
+def overwrite_consent(detail):
+    """Explicit consent to rewrite existing data for this plan (approval checkbox or auto_layout_changes)."""
+    return bool(detail.get("overwrite_accepted") or detail.get("layout_auto"))
+
+
+def summary(torrent):
+    return torrent["state"] if torrent else "absent"
 
 
 def guard(condition, code, message):
@@ -449,9 +459,7 @@ def apply(job, api, settings, old):
         "A file layout change requires manual approval.",
     )
     guard(
-        not job.detail.get("overwrites")
-        or job.detail.get("overwrite_accepted")
-        or job.detail.get("layout_auto"),
+        not job.detail.get("overwrites") or overwrite_consent(job.detail),
         "OVERWRITE_NOT_ACCEPTED",
         "Resized files would be rewritten. Approve with explicit overwrite acknowledgement.",
     )
@@ -565,14 +573,40 @@ def apply(job, api, settings, old):
         for name, value in job.detail["old_files"].items()
         if metadata.files.get(name) == value["size"]
     }
+    mismatch = sorted(name for name in reused if after[name]["progress"] != 1)
+    # Overwrite consent lets files that kept their path and size fail the recheck: their content
+    # changed or they share pieces with resized or added files. qBittorrent rewrites only pieces
+    # that fail their hash. Normal priority and a numeric progress are still required.
     guard(
-        all(after[name]["progress"] == 1 and after[name]["priority"] == 1 for name in reused),
+        all(
+            after[name]["priority"] == 1 and isinstance(after[name]["progress"], (int, float))
+            for name in reused
+        )
+        and (not mismatch or overwrite_consent(job.detail)),
         "REUSE_FAILED",
         "At least one original file did not pass the replacement's hash check.",
     )
     job.detail["verified"] = True
-    job.detail["verified_reuse"] = sum(value["size"] for value in reused.values())
+    job.detail["verified_reuse"] = sum(reused[name]["size"] for name in reused if name not in mismatch)
+    if mismatch:
+        job.detail["reuse_mismatch"] = [
+            {"name": name, "size": reused[name]["size"], "progress": after[name]["progress"]}
+            for name in mismatch
+        ]
+        job.detail["reuse_mismatch_bytes"] = sum(reused[name]["size"] for name in mismatch)
+        # The previous version no longer verifies rewritten data: keep its stopped entry.
+        job.detail["remove_old"] = False
     job.save(update_fields=["detail", "updated_at"])
+    if mismatch:
+        event(
+            "warning",
+            "update",
+            f"The recheck did not confirm {len(mismatch)} files that kept their path and size "
+            f"({job.detail['reuse_mismatch_bytes']} bytes). Overwrite was accepted for this update: "
+            "qBittorrent downloads the differing pieces and the previous entry is kept stopped.",
+            job=job,
+            code="REUSE_MISMATCH",
+        )
     # A stopped predecessor stays stopped unless the operator explicitly allows the start.
     if not job.detail["was_stopped"] or settings.start_after_verify:
         if previous:
@@ -603,7 +637,15 @@ def apply(job, api, settings, old):
                 "CLEANUP_PENDING",
                 "The replacement is active. Removal of the previous entry needs review.",
             )
-    return finish(job, "succeeded", "", "The replacement was verified and assigned to its original client.")
+    if job.detail.get("reuse_mismatch"):
+        message = (
+            f"The replacement was assigned to its original client. {len(job.detail['reuse_mismatch'])} "
+            "files that kept their path and size failed the recheck and are downloaded again "
+            "(overwrite accepted)."
+        )
+    else:
+        message = "The replacement was verified and assigned to its original client."
+    return finish(job, "succeeded", "", message)
 
 
 @transaction.atomic
@@ -620,6 +662,7 @@ def retire(job, api):
     guard(
         job.detail.get("committed")
         and job.detail.get("verified")
+        and job.detail.get("remove_old")
         and job.old_blob
         and job.previous_hash
         and job.previous_hash != job.target_hash,
@@ -657,10 +700,6 @@ def retire(job, api):
 def reconcile(job, api):
     old = expected(job, api, job.previous_hash) if job.previous_hash else None
     new = expected(job, api, job.target_hash) if job.target_hash else None
-
-    def summary(torrent):
-        return torrent["state"] if torrent else "absent"
-
     job.detail["reconciliation"] = {
         "old": summary(old),
         "new": summary(new),
@@ -683,6 +722,74 @@ def reconcile(job, api):
             return finish(job, "succeeded", "", "Reconciled the verified replacement.")
     return finish(
         job, "uncertain", "UNCERTAIN", "Both hashes were inspected. Further actions require operator review."
+    )
+
+
+def accept_replacement(job, api):
+    """Adopt a replacement the operator completed in qBittorrent. Never mutates the client."""
+    guard(
+        job.target_hash
+        and job.target_blob
+        and job.detail.get("snapshot")
+        and not job.detail.get("committed"),
+        "ACCEPT_DENIED",
+        "This job has no planned replacement to accept.",
+    )
+    old = expected(job, api, job.previous_hash) if job.previous_hash else None
+    new = expected(job, api, job.target_hash)
+    job.detail["reconciliation"] = {
+        "old": summary(old),
+        "new": summary(new),
+        "at": timezone.now().isoformat(),
+    }
+    job.save(update_fields=["detail", "updated_at"])
+    guard(new is not None, "TARGET_MISSING", "The replacement is not present in qBittorrent.")
+    metadata = parse_torrent(decrypt(job.target_blob))
+    guard(
+        metadata.hash == job.target_hash,
+        "ACCEPT_DENIED",
+        "The saved metadata does not match the planned hash.",
+    )
+    guard(
+        new["state"] in ACCEPT_STATES,
+        "TARGET_STATE",
+        "The replacement is checking, moving, missing files or reports an error in qBittorrent.",
+    )
+    verify_settings(new, job.detail["snapshot"], metadata)
+    files = files_map(api.files(job.target_hash))
+    guard(
+        {name: value["size"] for name, value in files.items()} == metadata.files,
+        "LAYOUT_CONFLICT",
+        "The replacement file list differs from the verified metadata.",
+    )
+    guard(
+        isinstance(new["progress"], (int, float))
+        and new["progress"] >= 1
+        and all(
+            isinstance(value["progress"], (int, float)) and value["progress"] >= 1 for value in files.values()
+        ),
+        "TARGET_INCOMPLETE",
+        "The replacement is not completely downloaded and verified in qBittorrent.",
+    )
+    guard(
+        old is None or old["state"] in STOPPED,
+        "PREVIOUS_ACTIVE",
+        "Stop the previous torrent in qBittorrent first; both entries use the same files.",
+    )
+    guard(
+        not Binding.objects.filter(client_id=job.binding.client_id, active_hash=job.target_hash)
+        .exclude(pk=job.binding_id)
+        .exists(),
+        "TARGET_BOUND",
+        "Another assignment already uses the replacement hash.",
+    )
+    job.detail.update({"remove_old": False, "retired_entry": "kept", "accepted": True})
+    commit_binding(job, new)  # persists detail together with "committed"
+    return finish(
+        job,
+        "succeeded",
+        "",
+        "The completed replacement was accepted and assigned to its original client. The previous entry was kept.",
     )
 
 
@@ -741,6 +848,8 @@ def run_open_job(job):
             action = job.detail.get("action", "")
             if action == "reconcile":
                 return reconcile(job, api)
+            if action == "accept-replacement":
+                return accept_replacement(job, api)
             if action == "cleanup":
                 retire(job, api)
                 return finish(job, "succeeded", "", "Verified retirement of the previous torrent entry.")

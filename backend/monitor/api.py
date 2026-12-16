@@ -12,7 +12,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
-from drf_spectacular.utils import OpenApiTypes, extend_schema, inline_serializer
+from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema, inline_serializer
 from rest_framework import generics, serializers
 from rest_framework.decorators import api_view, throttle_classes
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -402,8 +402,39 @@ class JobsView(ReadOnlyModelViewSet):
         "JobActionRequest",
         {"accept_overwrite": serializers.BooleanField(required=False)},
     ),
-    responses=JobSerializer,
-    description="`approve` of a plan that rewrites resized files requires `accept_overwrite: true`.",
+    parameters=[
+        OpenApiParameter(
+            "action",
+            OpenApiTypes.STR,
+            OpenApiParameter.PATH,
+            enum=[
+                "approve",
+                "reject",
+                "cancel",
+                "reconcile",
+                "rollback",
+                "accept-replacement",
+                "cleanup",
+                "keep-old",
+                "retry",
+            ],
+        )
+    ],
+    responses={202: JobSerializer},
+    description=(
+        "Actions by job state: `approve` and `reject` for `awaiting_approval` (`approve` of a plan that "
+        "rewrites resized files requires `accept_overwrite: true`, otherwise 422 "
+        "`OVERWRITE_CONFIRMATION_REQUIRED`); `cancel` for a queued job that has not started; `reconcile`, "
+        "`rollback` and `accept-replacement` for `uncertain`; `cleanup` and `keep-old` for "
+        "`cleanup_pending`; `retry` for `failed` and `cancelled`. `accept-replacement` queues a read-only "
+        "inspection of both hashes. The client moves to the replacement only if it is complete, not "
+        "checking, moving or in error, keeps the planned save path, content path, category, tags and "
+        "disabled Automatic Torrent Management, and the previous torrent is stopped or absent. Nothing is "
+        "started, stopped or removed. Otherwise the job returns to `uncertain` with `detail.error_code` "
+        "(`ACCEPT_DENIED`, `TARGET_MISSING`, `TARGET_STATE`, `SETTINGS_MISMATCH`, `PATH_MISMATCH`, "
+        "`LAYOUT_CONFLICT`, `TARGET_INCOMPLETE`, `PREVIOUS_ACTIVE`, `TARGET_BOUND`). An action unavailable "
+        "in the current state returns 409 `INVALID_STATE`."
+    ),
 )
 @api_view(["POST"])
 @throttle_classes([OperatorThrottle])
@@ -429,7 +460,11 @@ def job_action(request, job_id, action):
                 job.state = "rejected"
         elif action == "cancel" and job.state == "queued" and job.stage == "":
             job.state = "cancelled"
-        elif action in {"reconcile", "rollback"} and job.state == "uncertain":
+        elif action in {"reconcile", "rollback", "accept-replacement"} and job.state == "uncertain":
+            if action == "accept-replacement" and not (
+                job.target_hash and job.target_blob and job.detail.get("snapshot")
+            ):
+                raise DomainError("INVALID_STATE", "This job has no planned replacement to accept.")
             job.state = "queued"
             job.detail["action"] = action
         elif action == "keep-old" and job.state == "cleanup_pending" and job.detail.get("committed"):

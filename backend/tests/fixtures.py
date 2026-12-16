@@ -86,7 +86,13 @@ def service(respond):
 
 class FakeQB:
     def __init__(
-        self, version=5, path="/data/isos", category="linux", tags="iso, watch", status="unregistered"
+        self,
+        version=5,
+        path="/data/isos",
+        category="linux",
+        tags="iso, watch",
+        status="unregistered",
+        files=None,
     ):
         self.version = version
         self.status = status
@@ -102,8 +108,11 @@ class FakeQB:
         self.torrents = {}
         self.progress = {}
         self.checking = {}
+        self.recheck_files: dict[str, float] = {}
+        self.file_progress: dict[str, dict[str, float]] = {}
+        self.priorities: dict[tuple[str, str], int] = {}
         self.username, self.password = f"qb{version}", f"fake-secret-{version}"
-        self.old = self.add_existing(fixture())
+        self.old = self.add_existing(fixture(files=files))
 
     def add_existing(self, data, state="uploading"):
         metadata = parse_torrent(data)
@@ -121,6 +130,12 @@ class FakeQB:
         }
         self.progress[metadata.hash] = self.rows[metadata.hash]["progress"]
         return metadata
+
+    def complete(self, hash_, state="uploading"):
+        """Simulate the operator finishing the torrent in qBittorrent."""
+        self.rows[hash_].update({"state": state, "progress": 1})
+        self.progress[hash_] = 1
+        self.file_progress.pop(hash_, None)
 
     def payload(self, headers, message):
         body = (
@@ -177,7 +192,12 @@ class FakeQB:
                 200,
                 {},
                 [
-                    {"name": name, "size": length, "priority": 1, "progress": self.progress[key]}
+                    {
+                        "name": name,
+                        "size": length,
+                        "priority": self.priorities.get((key, name), 1),
+                        "progress": self.file_progress.get(key, {}).get(name, self.progress[key]),
+                    }
                     for name, length in parse_torrent(self.torrents[key]).files.items()
                 ],
             )
@@ -208,10 +228,18 @@ class FakeQB:
                 self.rows[hash_]["state"] = "stoppedUP" if self.version == 5 else "pausedUP"
             elif op == "recheck":
                 self.checking[hash_] = 1
-                self.progress[hash_] = 0 if self.bad_recheck else 1
+                files = parse_torrent(self.torrents[hash_]).files
+                base = 0 if self.bad_recheck else 1
+                self.file_progress[hash_] = {name: self.recheck_files.get(name, base) for name in files}
+                total = sum(files.values())
+                self.progress[hash_] = (
+                    sum(files[name] * value for name, value in self.file_progress[hash_].items()) / total
+                    if total
+                    else base
+                )
                 self.rows[hash_]["progress"] = self.progress[hash_]
             elif op in {"start", "resume"}:
-                self.rows[hash_]["state"] = "uploading"
+                self.rows[hash_]["state"] = "uploading" if self.progress[hash_] >= 1 else "downloading"
             elif op == "delete":
                 assert fields["deleteFiles"] == ["false"]
                 del self.rows[hash_]

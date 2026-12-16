@@ -10,6 +10,7 @@ from django.test import TestCase
 from django.utils import timezone
 
 from monitor.engine import process
+from monitor.metadata import parse_torrent
 from monitor.models import Binding, Client, Delivery, Event, Fallback, Job, Policy, Prowlarr, Telegram, Topic
 from monitor.security import encrypt
 from monitor.services import config, enqueue
@@ -351,6 +352,175 @@ class WorkflowTests(TestCase):
         self.nas_binding.refresh_from_db()
         self.assertEqual(self.nas_binding.active_hash, self.nas.old.hash)
 
+    TWO = [(b"sample.iso", 16384), (b"extra.bin", 16384)]
+    RENAMED = [(b"sample-v2.iso", 16384), (b"extra.bin", 16384)]
+
+    def test_auto_layout_change_tolerates_recheck_mismatch_and_keeps_previous_entry(self):
+        self.prefs.auto_layout_changes = True
+        self.prefs.remove_old = True
+        self.prefs.save()
+        qb = FakeQB(files=self.TWO)
+        binding = self.add_client("Multi NAS", qb)
+        self.source.rows = [(TOPIC, fixture(files=self.RENAMED))]
+        qb.recheck_files = {"Archive/extra.bin": 0.5}
+        job = self.execute_job(binding)
+        self.assertEqual(job.state, "succeeded", job.detail)
+        self.assertTrue(job.detail["layout_auto"])
+        self.assertTrue(job.detail["verified"])
+        self.assertEqual(
+            job.detail["reuse_mismatch"], [{"name": "Archive/extra.bin", "size": 16384, "progress": 0.5}]
+        )
+        self.assertEqual(job.detail["reuse_mismatch_bytes"], 16384)
+        self.assertEqual(job.detail["verified_reuse"], 0)
+        self.assertIs(job.detail["remove_old"], False)
+        self.assertEqual([action for action, _ in qb.mutations], ["stop", "add", "recheck", "start"])
+        self.assertEqual(qb.rows[qb.old.hash]["state"], "stoppedUP")
+        self.assertEqual(qb.rows[job.target_hash]["state"], "downloading")
+        binding.refresh_from_db()
+        self.assertEqual(binding.active_hash, job.target_hash)
+        self.assertTrue(Event.objects.filter(job=job, level="warning", code="REUSE_MISMATCH").exists())
+
+    def test_overwrite_approval_tolerates_mismatch_and_keeps_stopped_replacement(self):
+        self.patch("settings", {"policy": "manual"})
+        qb = FakeQB(files=self.TWO)
+        qb.rows[qb.old.hash]["state"] = "stoppedUP"
+        binding = self.add_client("Multi NAS", qb)
+        self.source.rows = [(TOPIC, fixture(files=[(b"sample.iso", 20000), (b"extra.bin", 16384)]))]
+        qb.recheck_files = {"Archive/extra.bin": 0}
+        job = self.execute_job(binding, kind="plan")
+        self.assertEqual(job.state, "awaiting_approval", job.detail)
+        self.assertEqual(job.detail["overwrites"], ["Archive/sample.iso"])
+        self.assertEqual(self.post(f"jobs/{job.pk}/approve", {"accept_overwrite": True}).status_code, 202)
+        process(job.pk)
+        job.refresh_from_db()
+        self.assertEqual(job.state, "succeeded", job.detail)
+        self.assertTrue(job.detail["overwrite_accepted"])
+        self.assertTrue(job.detail["verified"])
+        self.assertEqual(
+            job.detail["reuse_mismatch"], [{"name": "Archive/extra.bin", "size": 16384, "progress": 0}]
+        )
+        self.assertEqual([action for action, _ in qb.mutations], ["add", "recheck"])
+        self.assertEqual(qb.rows[job.target_hash]["state"], "stoppedDL")
+        binding.refresh_from_db()
+        self.assertEqual(binding.active_hash, job.target_hash)
+
+    def test_recheck_mismatch_without_overwrite_consent_stays_uncertain(self):
+        self.prefs.auto_layout_changes = True
+        self.prefs.save()
+        self.nas.bad_recheck = True
+        job = self.execute_job()
+        self.assertEqual(job.state, "uncertain")
+        self.assertEqual(job.detail["error_code"], "REUSE_FAILED")
+        self.assertNotIn("verified", job.detail)
+        self.assertNotIn("reuse_mismatch", job.detail)
+        self.assertEqual([action for action, _ in self.nas.mutations], ["stop", "add", "recheck"])
+        self.nas_binding.refresh_from_db()
+        self.assertEqual(self.nas_binding.active_hash, self.nas.old.hash)
+
+        self.patch("settings", {"policy": "manual"})
+        qb = FakeQB(files=self.TWO)
+        binding = self.add_client("Multi NAS", qb)
+        self.source.rows = [(TOPIC, fixture(files=self.RENAMED))]
+        qb.recheck_files = {"Archive/extra.bin": 0.5}
+        job = self.execute_job(binding, kind="plan")
+        self.assertEqual(job.state, "awaiting_approval", job.detail)
+        self.assertEqual(job.detail["overwrites"], [])
+        self.assertEqual(self.post(f"jobs/{job.pk}/approve").status_code, 202)
+        process(job.pk)
+        job.refresh_from_db()
+        self.assertEqual(job.state, "uncertain")
+        self.assertEqual(job.detail["error_code"], "REUSE_FAILED")
+        self.assertEqual([action for action, _ in qb.mutations], ["stop", "add", "recheck"])
+        binding.refresh_from_db()
+        self.assertEqual(binding.active_hash, qb.old.hash)
+
+    def test_accepted_overwrite_still_requires_normal_priority(self):
+        self.prefs.auto_layout_changes = True
+        self.prefs.remove_old = True
+        self.prefs.save()
+        qb = FakeQB(files=self.TWO)
+        binding = self.add_client("Multi NAS", qb)
+        candidate = fixture(files=self.RENAMED)
+        self.source.rows = [(TOPIC, candidate)]
+        qb.priorities[(parse_torrent(candidate).hash, "Archive/extra.bin")] = 0
+        job = self.execute_job(binding)
+        self.assertEqual(job.state, "uncertain")
+        self.assertEqual(job.detail["error_code"], "REUSE_FAILED")
+        self.assertNotIn("start", [action for action, _ in qb.mutations])
+        binding.refresh_from_db()
+        self.assertEqual(binding.active_hash, qb.old.hash)
+
+    def test_accept_replacement_adopts_completed_target_and_keeps_previous(self):
+        self.prefs.remove_old = True
+        self.prefs.save()
+        self.nas.bad_recheck = True
+        job = self.execute_job()
+        self.assertEqual(job.state, "uncertain")
+        self.assertEqual(job.detail["error_code"], "REUSE_FAILED")
+        self.nas.complete(job.target_hash)
+        response = self.post(f"jobs/{job.pk}/accept-replacement")
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.json()["state"], "queued")
+        process(job.pk)
+        job.refresh_from_db()
+        self.assertEqual(job.state, "succeeded", job.detail)
+        self.assertTrue(job.detail["accepted"])
+        self.assertTrue(job.detail["committed"])
+        self.assertEqual(job.detail["retired_entry"], "kept")
+        self.assertIs(job.detail["remove_old"], False)
+        self.nas_binding.refresh_from_db()
+        self.assertEqual(self.nas_binding.active_hash, job.target_hash)
+        self.assertEqual(self.nas_binding.state, "uploading")
+        self.assertEqual([action for action, _ in self.nas.mutations], ["stop", "add", "recheck"])
+        self.assertEqual(self.nas.rows[self.nas.old.hash]["state"], "stoppedUP")
+        self.assertTrue(
+            Event.objects.filter(
+                job=job, actor="admin", message="Requested job action accept-replacement."
+            ).exists()
+        )
+        response = self.post(f"jobs/{job.pk}/accept-replacement")
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["code"], "INVALID_STATE")
+        self.nas.status = "working"
+        self.assertEqual(self.execute_job().state, "no_change")
+        self.nas_binding.refresh_from_db()
+        self.assertEqual(self.nas_binding.active_hash, job.target_hash)
+
+    def test_accept_replacement_refuses_unverifiable_target(self):
+        self.nas.bad_recheck = True
+        job = self.execute_job()
+        self.assertEqual(job.state, "uncertain")
+        target, old = job.target_hash, self.nas.old.hash
+
+        def attempt(code):
+            self.assertEqual(self.post(f"jobs/{job.pk}/accept-replacement").status_code, 202)
+            process(job.pk)
+            job.refresh_from_db()
+            self.assertEqual(job.state, "uncertain")
+            self.assertEqual(job.detail["error_code"], code)
+            self.nas_binding.refresh_from_db()
+            self.assertEqual(self.nas_binding.active_hash, old)
+
+        attempt("TARGET_INCOMPLETE")
+        self.nas.complete(target, state="checkingUP")
+        attempt("TARGET_STATE")
+        self.nas.complete(target)
+        self.nas.rows[target]["category"] = "other"
+        attempt("SETTINGS_MISMATCH")
+        self.nas.rows[target]["category"] = self.nas.category
+        self.nas.rows[target]["save_path"] = "/data/other"
+        attempt("PATH_MISMATCH")
+        self.nas.rows[target]["save_path"] = self.nas.path
+        self.nas.file_progress[target] = {"Archive/sample.iso": 1, "Archive/notes.txt": 0.5}
+        attempt("TARGET_INCOMPLETE")
+        self.nas.file_progress.pop(target)
+        self.nas.rows[old]["state"] = "uploading"
+        attempt("PREVIOUS_ACTIVE")
+        self.nas.rows[old]["state"] = "stoppedUP"
+        self.nas.rows.pop(target)
+        attempt("TARGET_MISSING")
+        self.assertEqual([action for action, _ in self.nas.mutations], ["stop", "add", "recheck"])
+
     def test_import_idempotent_and_secrets_masked(self):
         self.nas_binding.delete()
         client = Client.objects.get(name="Main NAS")
@@ -408,6 +578,9 @@ class WorkflowTests(TestCase):
         abandoned.refresh_from_db()
         self.assertEqual(abandoned.state, "uncertain")
         self.assertFalse(self.nas.mutations)
+        response = self.post(f"jobs/{abandoned.pk}/accept-replacement")
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["code"], "INVALID_STATE")
 
     def test_policy_and_permissions(self):
         settings = self.patch("settings", {"topic_hosts": ["rutracker.net"], "check_minutes": 20})

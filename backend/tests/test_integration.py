@@ -568,6 +568,25 @@ class WorkflowTests(TestCase):
         self.assertEqual(Delivery.objects.count(), 1)
         self.assertEqual(self.web.get("/api/v1/logs?q=Not%20Registered").status_code, 200)
 
+    def test_first_not_registered_observation_and_replacement_are_notified(self):
+        self.prefs.confirmation_checks = 2
+        self.prefs.save()
+        Telegram.objects.create(
+            enabled=True,
+            chat_id="-88001",
+            events=["NOT_REGISTERED", "UPDATED"],
+            token_cipher=encrypt("123456:synthetic_test_token_AAAAAAAA"),
+        )
+        self.assertEqual(self.execute_job().state, "no_change")
+        self.assertFalse(self.nas.mutations)
+        first = Delivery.objects.get()
+        self.assertIn("observation 1 of 2", first.text)
+        Job.objects.update(updated_at=timezone.now() - timedelta(minutes=2))
+        job = self.execute_job()
+        self.assertEqual(job.state, "succeeded")
+        keys = set(Delivery.objects.values_list("key", flat=True))
+        self.assertEqual(keys, {first.key, f"UPDATED:{job.pk}"})
+
     def test_worker_restart_marks_mutation_for_reconciliation(self):
         abandoned = enqueue(self.nas_binding, "check")
         abandoned.state = "running"

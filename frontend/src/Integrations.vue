@@ -26,7 +26,7 @@ const policyModes: {value: 'notify_only' | 'manual' | 'auto' | 'disabled'; detai
 ];
 const events = ['NOT_REGISTERED','APPROVAL','UPDATED','FAILED','UNCERTAIN','CLIENT_OFFLINE','CLIENT_RESTORED','SOURCE_ERROR','CLEANUP_PENDING'];
 const eventNames: Record<string,[string,string]> = {
-  NOT_REGISTERED:['Not Registered confirmed','Подтверждён Not Registered'], APPROVAL:['Approval requested','Требуется подтверждение'],
+  NOT_REGISTERED:['Not Registered detected','Обнаружен Not Registered'], APPROVAL:['Approval requested','Требуется подтверждение'],
   UPDATED:['Replacement verified','Замена проверена'], FAILED:['Update failed','Ошибка обновления'],
   UNCERTAIN:['Reconciliation required','Требуется сверка'], CLIENT_OFFLINE:['Client unavailable','Клиент недоступен'],
   CLIENT_RESTORED:['Client available again','Клиент снова доступен'], SOURCE_ERROR:['Source error','Ошибка источника'],

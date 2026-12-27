@@ -328,6 +328,15 @@ def finish(job, state, code="", message=""):
             job=job,
             code=code or ("UPDATED" if state == "succeeded" else ""),
         )
+    if state == "cleanup_pending" and job.detail.get("committed"):
+        # The replacement is already active; report it even though retiring the old entry is pending.
+        event(
+            "success",
+            "update",
+            "The replacement was verified and assigned to its original client.",
+            job=job,
+            code="UPDATED",
+        )
 
 
 def prepare(job, api, settings, old, *, install=False, approval=True):
@@ -882,16 +891,22 @@ def run_open_job(job):
             if job.kind == "plan":
                 # An operator-requested plan runs straight through under the automatic policy.
                 return prepare(job, api, settings, old, approval=policy(binding, settings) != Policy.AUTO)
-            if binding.consecutive < settings.confirmation_checks:
+            confirmed = binding.consecutive >= settings.confirmation_checks
+            if binding.announce == "not_registered" and binding.consecutive >= 1:
+                # Notify on the first observation; the dedup key keeps it to one message per hash.
+                event(
+                    "warning",
+                    "tracker",
+                    "Not Registered confirmed on the assigned client."
+                    if confirmed
+                    else f"Not Registered reported on the assigned client "
+                    f"(observation {binding.consecutive} of {settings.confirmation_checks}).",
+                    job=job,
+                    code="NOT_REGISTERED",
+                    dedup=f"unregistered:{binding.pk}:{binding.active_hash}",
+                )
+            if not confirmed:
                 return finish(job, "no_change", "CHECKED", "Tracker status recorded without updating.")
-            event(
-                "warning",
-                "tracker",
-                "Not Registered confirmed on the assigned client.",
-                job=job,
-                code="NOT_REGISTERED",
-                dedup=f"unregistered:{binding.pk}:{binding.active_hash}",
-            )
             mode = policy(binding, settings)
             if mode == Policy.NOTIFY:
                 return finish(

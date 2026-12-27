@@ -11,6 +11,9 @@ DEFAULT_AUXILIARY = ("retracker.local",)
 DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", re.ASCII | re.I)
 URL_IN_TEXT = re.compile(r"https?://[^\s<>\x22\x27)\]]+", re.IGNORECASE)
 HASH = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
+# qBittorrent tracker status: 4 = not working; qBittorrent 5.x also reports 5 = tracker error
+# (the tracker replied with a failure such as "Torrent not registered") and 6 = unreachable.
+FAILED_STATUSES = {4, 5, 6}
 NOT_REGISTERED = {"torrent not registered", "unregistered torrent", "not registered"}
 STOPPED = {"pausedUP", "pausedDL", "stoppedUP", "stoppedDL"}
 CHECKING = {"checkingDL", "checkingUP", "checkingResumeData"}
@@ -117,9 +120,11 @@ def classify_trackers(trackers, extra_hosts=()):
         if isinstance(tracker, dict) and approved_announce_host(announce_host(tracker.get("url")), domains)
     ]
     working = any(item.get("status") == 2 for item in relevant)
-    failed = any(item.get("status") == 4 and unregistered_message(item.get("msg")) for item in relevant)
+    failed = any(
+        item.get("status") in FAILED_STATUSES and unregistered_message(item.get("msg")) for item in relevant
+    )
     if working:
         return "mixed" if failed else "working"
     if failed:
         return "not_registered"
-    return "unreachable" if any(item.get("status") == 4 for item in relevant) else "unknown"
+    return "unreachable" if any(item.get("status") in FAILED_STATUSES for item in relevant) else "unknown"

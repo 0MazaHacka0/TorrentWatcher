@@ -122,12 +122,21 @@ function unlink(item?: Binding) {
     announce(tx('Monitoring entry removed.', 'Запись мониторинга удалена.'));
   });
 }
+/* A tracker check finishes in seconds; wait for it so the dialog shows the new observation. */
+async function settle(job: Job) {
+  for (let attempt = 0; attempt < 30 && (job.state === 'queued' || job.state === 'running'); attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    job = await api<Job>('jobs/' + job.id);
+  }
+  await refreshTopic();
+}
 function queue(item: Binding, action: string, payload?: unknown) {
   void mutate(async () => {
-    await api<Job>('bindings/' + item.id + '/' + action, 'POST', payload);
+    const job = await api<Job>('bindings/' + item.id + '/' + action, 'POST', payload);
     open('detail');
     announce(tx('Job queued. See Updates for progress.', 'Задача в очереди. Ход выполнения в разделе «Обновления».'));
     await refreshTopic();
+    if (action === 'check') settle(job).catch(e => { error.value = problem(e); });
   });
 }
 function openImport() {

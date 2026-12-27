@@ -20,6 +20,14 @@ class DomainTests(SimpleTestCase):
         self.assertEqual(classify_trackers([not_registered]), "not_registered")
         self.assertEqual(classify_trackers([not_registered, {"url": TRACKER, "status": 2}]), "mixed")
         self.assertEqual(classify_trackers([{**not_registered, "msg": "User not registered"}]), "unreachable")
+        # qBittorrent 5.x reports a tracker failure reply as status 5 and an unreachable endpoint as 6.
+        self.assertEqual(
+            classify_trackers([{**not_registered, "status": 5, "msg": "Torrent not registered"}]),
+            "not_registered",
+        )
+        self.assertEqual(
+            classify_trackers([{**not_registered, "status": 6, "msg": "timed out"}]), "unreachable"
+        )
         self.assertEqual(
             classify_trackers([{**not_registered, "url": "https://not-t-ru.org/ann"}]), "unknown"
         )

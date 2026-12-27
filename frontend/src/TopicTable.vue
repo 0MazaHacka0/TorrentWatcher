@@ -5,7 +5,7 @@ import Icon from './Icon.vue';
 import Pagination from './Pagination.vue';
 import {api, search} from './api';
 import type {Page, Topic} from './api';
-import {bindingStatus, date, label, percent, problem, size, time, topicStatus, torrentState, trackerState, tx} from './state';
+import {bindingStatus, date, label, percent, problem, size, time, topicTrackerStatus, torrentState, trackerState, tx} from './state';
 import type {Binding} from './api';
 
 const props = defineProps<{compact?: boolean; initialStatus?: string; refreshKey?: number}>();
@@ -107,6 +107,7 @@ defineExpose({load});
               <li v-for="item in topic.bindings.slice(0, VISIBLE_CLIENTS)" :key="item.id" :class="{stale: stale(item)}">
                 <span class="client-label">{{ item.client_name }}</span>
                 <Badge :state="torrentState(item.state)" :title="stateTitle(item)"/>
+                <Badge v-if="bindingStatus(topic, item) === 'not_registered'" state="not_registered" :title="tx('Tracker reply on this client','Ответ трекера на этом клиенте')"/>
                 <small v-if="inProgress(item)" class="progress-text">{{ percent(item.snapshot.progress) }}</small>
               </li>
             </ul>
@@ -114,8 +115,8 @@ defineExpose({load});
             <span v-if="topic.bindings.length > VISIBLE_CLIENTS" class="client-overflow" :title="others(topic)">+{{ topic.bindings.length - VISIBLE_CLIENTS }}</span>
           </td>
           <td><div class="tracker-cell">
-            <Badge v-if="topicStatus(topic) !== 'unknown' || !trackerState(topic)" :state="topicStatus(topic)"/>
-            <Badge v-if="trackerState(topic) && (topicStatus(topic) === 'unknown' || trackerState(topic) !== 'tracker_registered')" :state="trackerState(topic)"
+            <Badge v-if="topicTrackerStatus(topic) !== 'unknown' || !trackerState(topic)" :state="topicTrackerStatus(topic)"/>
+            <Badge v-if="trackerState(topic) && (topicTrackerStatus(topic) === 'unknown' || trackerState(topic) !== 'tracker_registered')" :state="trackerState(topic)"
               :title="tx('Prowlarr search, read','Поиск Prowlarr, прочитано') + ' ' + time(topic.tracker_checked_at)"/>
             <small v-if="topic.tracker_registered_at" class="tracker-date">{{ tx('Updated','Обновлена') }} {{ date(topic.tracker_registered_at) }}</small>
           </div></td>

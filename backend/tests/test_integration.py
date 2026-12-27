@@ -611,6 +611,10 @@ class WorkflowTests(TestCase):
         self.prefs.confirmation_checks = 2
         self.prefs.save()
         self.assertEqual(self.execute_job().state, "no_change")
+        self.nas_binding.refresh_from_db()
+        # The confirming check is scheduled shortly after the first observation, not a full interval later.
+        self.assertLessEqual(self.nas_binding.next_check, timezone.now() + timedelta(seconds=75))
+        self.assertGreater(self.nas_binding.next_check, timezone.now() + timedelta(seconds=60))
         self.assertEqual(self.execute_job().state, "no_change")
         self.assertFalse(self.nas.mutations)
         self.nas_binding.refresh_from_db()

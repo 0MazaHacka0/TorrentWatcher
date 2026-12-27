@@ -49,7 +49,7 @@ const labels: Record<string, [string, string]> = {
   torrent_error: ['Client error', 'Ошибка клиента'], missing_files: ['Files missing', 'Нет файлов'],
   unassigned: ['No clients', 'Нет клиентов'],
   tracker_registered: ['On tracker', 'Есть на трекере'], tracker_absent: ['Not found on tracker', 'Не найдена на трекере'],
-  tracker_updated: ['New version on tracker', 'На трекере новая версия'],
+  tracker_updated: ['Torrent updated', 'Раздача обновлена'],
   manual: ['Require approval', 'После подтверждения'], auto: ['Automatic', 'Автоматически'],
   notify_only: ['Notify only', 'Только уведомления'], warning: ['Warning', 'Предупреждение'],
   error: ['Error', 'Ошибка'], info: ['Info', 'Информация'], success: ['Success', 'Успех'],
@@ -114,18 +114,24 @@ export function bindingStatus(topic: Topic, item: Binding) {
   return item.announce;
 }
 
-const severity = ['not_registered', 'mixed', 'unreachable', 'auth_error', 'offline', 'missing', 'unknown', 'disabled', 'working'];
-/** Worst assignment status of a topic, so a partial failure is never shown as healthy. */
-export function topicStatus(topic: Topic) {
-  const states = topic.bindings.map(item => bindingStatus(topic, item));
-  if (!states.length) return 'unassigned';
-  return severity.find(state => states.includes(state)) ?? states[0];
+const severity = ['mixed', 'unreachable', 'auth_error', 'offline', 'missing', 'unknown', 'disabled', 'working'];
+/**
+ * Worst assignment status for the tracker column, so a partial failure is never shown as healthy.
+ * Not Registered belongs to the client torrent (shown next to the client state), so those assignments
+ * are left out here; trackerState() then shows the topic as updated on the tracker.
+ */
+export function topicTrackerStatus(topic: Topic) {
+  const states = topic.bindings.map(item => bindingStatus(topic, item)).filter(state => state !== 'not_registered');
+  if (!topic.bindings.length) return 'unassigned';
+  return severity.find(state => states.includes(state)) ?? 'unknown';
 }
 
 /** Public tracker data for a topic; informational, never a replacement trigger. */
 export function trackerState(topic: Topic) {
   if (topic.tracker_exists === false) return 'tracker_absent';
   if (!topic.tracker_exists) return '';
+  // The topic exists, but a client's torrent is no longer registered: the topic got a new version.
+  if (topic.bindings.some(item => bindingStatus(topic, item) === 'not_registered')) return 'tracker_updated';
   const hashes = topic.bindings.map(item => item.active_hash).filter(Boolean);
   if (topic.tracker_hash && hashes.length && !hashes.includes(topic.tracker_hash)) return 'tracker_updated';
   return 'tracker_registered';

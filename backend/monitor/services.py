@@ -28,6 +28,8 @@ from .security import redacted
 OPEN = ("queued", "running", "awaiting_approval", "uncertain", "cleanup_pending")
 LOCAL_LOCK = threading.RLock()
 LOCK_ID = 0x54_57_01
+# A first Not Registered observation is re-checked after this delay rather than a full interval.
+CONFIRMATION_DELAY = timedelta(seconds=75)
 
 NOTIFICATION_CODES = {
     "NOT_REGISTERED",
@@ -315,6 +317,9 @@ def observe(job, api, settings):
         )
         if not last or last.updated_at <= now - timedelta(seconds=60):
             binding.consecutive += 1
+    if binding.announce == "not_registered" and 0 < binding.consecutive < settings.confirmation_checks:
+        # Confirm soon instead of waiting a full interval; later than the 60 s independence window.
+        binding.next_check = min(binding.next_check, now + CONFIRMATION_DELAY)
     binding.save()
     job.detail = {
         **job.detail,

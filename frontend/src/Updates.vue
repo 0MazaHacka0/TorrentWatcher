@@ -114,6 +114,18 @@ onUnmounted(() => clearInterval(timer));
           <ul><li v-for="file in selected.detail.diff[key]" :key="file">{{ file }}</li></ul>
         </details>
       </div>
+      <div v-if="selected.detail.auto_tmm_path" class="binding-card" role="alert">
+        <p class="problem"><strong>{{ tx('AutoTMM placed the replacement in a different folder.','AutoTMM поместил замену в другую папку.') }}</strong></p>
+        <dl class="binding-meta">
+          <dt>{{ tx('Planned path','Ожидаемый путь') }}</dt><dd class="mono">{{ selected.detail.snapshot?.save_path || '—' }}</dd>
+          <dt>{{ tx('qBittorrent path','Путь в qBittorrent') }}</dt><dd class="mono">{{ selected.detail.auto_tmm_path }}</dd>
+        </dl>
+        <p>{{ tx('The replacement and the previous torrent are kept stopped. Roll back to remove the staged entry without its files, or move it to the planned path in qBittorrent, complete it and accept the replacement.','Замена и старая раздача остановлены. Откатите, чтобы удалить добавленную запись без файлов, или перенесите её в qBittorrent на ожидаемый путь, докачайте и примите замену.') }}</p>
+      </div>
+      <div v-else-if="selected.detail.auto_tmm" class="binding-card" role="note">
+        <p><strong>{{ tx('Automatic Torrent Management is enabled.','Включено автоматическое управление торрентом (AutoTMM).') }}</strong>
+          {{ tx('The replacement is added with the same category and AutoTMM, so qBittorrent chooses its folder. If the folder differs from the current one, the replacement stays stopped and you are notified.','Замена добавляется с той же категорией и AutoTMM, поэтому папку выбирает qBittorrent. Если папка отличается от текущей, замена остаётся остановленной и приходит уведомление.') }}</p>
+      </div>
       <div v-if="selected.detail.reuse_mismatch?.length" class="binding-card" role="note">
         <p><strong>{{ tx('The recheck did not confirm files that kept their path and size.','Проверка не подтвердила файлы, сохранившие путь и размер.') }}</strong>
           {{ tx('Overwrite was accepted for this update, so qBittorrent downloads the differing pieces once the replacement runs. These files changed in the new version or share pieces with resized or added files. The previous torrent is kept stopped.','Для этого обновления разрешена перезапись, поэтому qBittorrent скачает отличающиеся части, когда замена будет запущена. Эти файлы изменились в новой версии или делят части с изменёнными или добавленными файлами. Старая раздача остаётся остановленной.') }}</p>

@@ -429,7 +429,7 @@ class JobsView(ReadOnlyModelViewSet):
         "`cleanup_pending`; `retry` for `failed` and `cancelled`. `accept-replacement` queues a read-only "
         "inspection of both hashes. The client moves to the replacement only if it is complete, not "
         "checking, moving or in error, keeps the planned save path, content path, category, tags and "
-        "disabled Automatic Torrent Management, and the previous torrent is stopped or absent. Nothing is "
+        "Automatic Torrent Management setting, and the previous torrent is stopped or absent. Nothing is "
         "started, stopped or removed. Otherwise the job returns to `uncertain` with `detail.error_code` "
         "(`ACCEPT_DENIED`, `TARGET_MISSING`, `TARGET_STATE`, `SETTINGS_MISMATCH`, `PATH_MISMATCH`, "
         "`LAYOUT_CONFLICT`, `TARGET_INCOMPLETE`, `PREVIOUS_ACTIVE`, `TARGET_BOUND`). An action unavailable "

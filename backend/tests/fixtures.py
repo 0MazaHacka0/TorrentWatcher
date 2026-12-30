@@ -103,6 +103,7 @@ class FakeQB:
         self.ignored_add = False
         self.extra_trackers = []
         self.login_no_content = False
+        self.category_path = ""
         self.mutations = []
         self.rows = {}
         self.torrents = {}
@@ -211,13 +212,19 @@ class FakeQB:
                 torrent = self.add_existing(
                     parts["torrents"], "stoppedDL" if self.version == 5 else "pausedDL"
                 )
+                auto_tmm = parts["autoTMM"] == b"true"
+                # AutoTMM ignores savepath and uses the category path, like qBittorrent.
+                save_path = (self.category_path or self.path) if auto_tmm else parts["savepath"].decode()
                 self.rows[torrent.hash].update(
                     {
-                        "save_path": parts["savepath"].decode(),
+                        "save_path": save_path,
                         "category": parts["category"].decode(),
                         "tags": parts["tags"].decode(),
+                        "auto_tmm": auto_tmm,
                     }
                 )
+                if auto_tmm:
+                    self.rows[torrent.hash]["content_path"] = save_path + "/" + torrent.name
             return (503, {}, b"") if self.add_failure else (200, {}, b"Ok.")
         fields = parse_qs(message.decode())
         hash_ = fields.get("hashes", [""])[0]

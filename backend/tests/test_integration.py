@@ -626,10 +626,46 @@ class WorkflowTests(TestCase):
         self.assertEqual(self.web.post("/api/v1/checks").status_code, 403)
         self.assertTrue(Event.objects.filter(actor="admin").exists())
 
-    def test_auto_tmm_is_blocked_before_stop(self):
+    def test_auto_tmm_replacement_inherits_category_path(self):
         self.nas.rows[self.nas.old.hash]["auto_tmm"] = True
-        self.assertEqual(self.execute_job().detail["error_code"], "AUTO_TMM")
-        self.assertFalse(self.nas.mutations)
+        job = self.execute_job()
+        self.assertEqual(job.state, "succeeded")
+        self.assertTrue(Event.objects.filter(job=job, level="warning", code="AUTO_TMM").exists())
+        self.assertEqual([action for action, _ in self.nas.mutations], ["stop", "add", "recheck", "start"])
+        added = self.nas.mutations[1][1]
+        self.assertEqual((added["autoTMM"], added["category"]), (b"true", b"linux"))
+        self.assertNotIn("savepath", added)
+        self.assertTrue(self.nas.rows[job.target_hash]["auto_tmm"])
+        self.assertEqual(self.nas.rows[job.target_hash]["save_path"], "/data/isos")
+
+    def test_auto_tmm_different_path_keeps_replacement_stopped(self):
+        self.nas.rows[self.nas.old.hash]["auto_tmm"] = True
+        self.nas.category_path = "/data/elsewhere"
+        Telegram.objects.create(
+            enabled=True,
+            chat_id="-88001",
+            events=["UNCERTAIN"],
+            token_cipher=encrypt("123456:synthetic_test_token_AAAAAAAA"),
+        )
+        job = self.execute_job()
+        self.assertIn("/data/elsewhere", Delivery.objects.get(key=f"UNCERTAIN:{job.pk}").text)
+        self.assertEqual((job.state, job.detail["error_code"]), ("uncertain", "AUTO_TMM_PATH"))
+        self.assertEqual(job.detail["auto_tmm_path"], "/data/elsewhere")
+        self.assertEqual([action for action, _ in self.nas.mutations], ["stop", "add"])
+        self.assertEqual(self.nas.rows[job.target_hash]["state"], "stoppedDL")
+        self.assertEqual(self.nas.rows[self.nas.old.hash]["state"], "stoppedUP")
+        notice = Event.objects.get(job=job, code="UNCERTAIN")
+        self.assertIn("/data/elsewhere", notice.message)
+        self.nas_binding.refresh_from_db()
+        self.assertEqual(self.nas_binding.active_hash, self.nas.old.hash)
+        self.assertEqual(self.post(f"jobs/{job.pk}/rollback").status_code, 202)
+        process(job.pk)
+        job.refresh_from_db()
+        self.assertEqual(job.state, "cancelled")
+        self.assertNotIn(job.target_hash, self.nas.rows)
+        self.assertEqual(
+            self.nas.mutations[-1], ("delete", {"hashes": [job.target_hash], "deleteFiles": ["false"]})
+        )
 
     def test_unsafe_fallback_credentials_rejected_by_api(self):
         Fallback.objects.create()

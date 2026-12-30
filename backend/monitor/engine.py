@@ -218,11 +218,7 @@ def confirm_writers(job, api, snapshot, metadata):
 
 def safe_preferences(api, snapshot):
     guard(api.api >= (2, 7), "UNSUPPORTED_CLIENT", "Replacement requires Web API 2.7 or newer.")
-    guard(
-        snapshot.get("auto_tmm") is False,
-        "AUTO_TMM",
-        "Disable Automatic Torrent Management for this torrent.",
-    )
+    # AutoTMM is allowed: the replacement inherits it and apply() verifies where qBittorrent put it.
     guard(
         not snapshot.get("download_path"),
         "INCOMPLETE_PATH",
@@ -280,20 +276,22 @@ def verify_content_path(actual, save_path, root, files):
     guard(path_key(actual) in locations, "LAYOUT_CONFLICT", "qBittorrent reported a different content path.")
 
 
-def verify_settings(actual, wanted, metadata):
+def verify_settings(actual, wanted, metadata, save_path=None):
+    """Compare a client row with the planned settings; save_path overrides the planned path."""
+    save_path = save_path or wanted["save_path"]
     for field in ("category", "tags"):
         guard(actual[field] == wanted[field], "SETTINGS_MISMATCH", f"qBittorrent did not preserve {field}.")
     guard(
-        actual.get("auto_tmm") is False and not actual.get("download_path"),
+        actual.get("auto_tmm") is bool(wanted.get("auto_tmm")) and not actual.get("download_path"),
         "SETTINGS_MISMATCH",
         "qBittorrent selected an unexpected management policy or incomplete download path.",
     )
     guard(
-        path_key(actual["save_path"]) == path_key(wanted["save_path"]),
+        path_key(actual["save_path"]) == path_key(save_path),
         "PATH_MISMATCH",
         "qBittorrent reported a different save path.",
     )
-    verify_content_path(actual["content_path"], wanted["save_path"], metadata.name, metadata.files)
+    verify_content_path(actual["content_path"], save_path, metadata.name, metadata.files)
 
 
 def stage(job, value):
@@ -389,10 +387,21 @@ def prepare(job, api, settings, old, *, install=False, approval=True):
             "was_stopped": not install and base.get("state") in STOPPED,
             "layout_change": layout_change,
             "overwrites": diff["changed"] if old else [],
+            "auto_tmm": bool(base.get("auto_tmm")),
         }
     )
     job.target_blob = encrypt(candidate.payload)
     job.save()
+    if job.detail["auto_tmm"]:
+        event(
+            "warning",
+            "update",
+            "Automatic Torrent Management is enabled for this torrent. The replacement is added with the "
+            "same category and AutoTMM, so qBittorrent chooses its save path. If it differs from "
+            f"{base['save_path']}, the replacement stays stopped and the update stops for review.",
+            job=job,
+            code="AUTO_TMM",
+        )
     if layout_change and (approval or not settings.auto_layout_changes):
         return finish(
             job,
@@ -537,6 +546,20 @@ def apply(job, api, settings, old):
         "ADD_UNCONFIRMED",
         "The expected stopped replacement was not observed.",
     )
+    if snapshot.get("auto_tmm") and path_key(new["save_path"]) != path_key(snapshot["save_path"]):
+        # The category placed the replacement elsewhere. It was added stopped and is neither
+        # rechecked nor started, so nothing is written there; the operator decides what to do.
+        verify_settings(new, snapshot, metadata, save_path=new["save_path"])
+        job.detail.update({"auto_tmm_path": new["save_path"], "error_code": "AUTO_TMM_PATH"})
+        job.save(update_fields=["detail", "updated_at"])
+        return finish(
+            job,
+            "uncertain",
+            "UNCERTAIN",
+            f"AutoTMM placed the replacement in {new['save_path']} instead of {snapshot['save_path']}. "
+            "The replacement and the previous torrent are kept stopped. Roll back to remove the staged "
+            "entry, or move it in qBittorrent, complete it and accept the replacement.",
+        )
     verify_settings(new, snapshot, metadata)
     before = files_map(api.files(target))
     guard(
@@ -823,7 +846,8 @@ def rollback(job, api):
             target["state"] in STOPPED, "ROLLBACK_DENIED", "The replacement must be stopped in qBittorrent."
         )
         verified = parse_torrent(decrypt(job.target_blob))
-        verify_settings(target, job.detail["snapshot"], verified)
+        # An AutoTMM replacement may sit where qBittorrent placed it; that path was recorded.
+        verify_settings(target, job.detail["snapshot"], verified, save_path=job.detail.get("auto_tmm_path"))
         stage(job, "rollback")
         api.mutate("delete", job.target_hash)
         poll(

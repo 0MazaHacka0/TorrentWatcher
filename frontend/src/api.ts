@@ -37,6 +37,7 @@ export type Job = {
   updated_at: string; started_at: string | null; detail: {
     source?: string; remove_old?: boolean; layout_change?: boolean; overwrites?: string[]; overwrite_accepted?: boolean; verified?: boolean; verified_reuse?: number; retired_entry?: string;
     reuse_mismatch?: {name: string; size: number; progress: number}[]; reuse_mismatch_bytes?: number; accepted?: boolean;
+    auto_tmm?: boolean; auto_tmm_path?: string; snapshot?: {save_path?: string};
     reconciliation?: {old: string; new: string; at: string}; diff?: {
       added: string[]; removed: string[]; changed: string[]; estimated_reuse: number; total_size: number;
     };

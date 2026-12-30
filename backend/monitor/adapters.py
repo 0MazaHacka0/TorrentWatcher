@@ -230,15 +230,18 @@ class QBittorrent:
     def add_stopped(self, payload, snapshot):
         if self.api < (2, 7):
             raise DomainError("UNSUPPORTED_CLIENT", "This Web API lacks explicit content layout support.")
+        auto_tmm = bool(snapshot.get("auto_tmm"))
         data = {
-            "savepath": snapshot["save_path"],
             "category": snapshot["category"],
             "tags": ",".join(snapshot["tags"]),
-            "autoTMM": "false",
+            # With AutoTMM the category decides the path; qBittorrent ignores savepath anyway.
+            "autoTMM": "true" if auto_tmm else "false",
             "contentLayout": "Original",
             "stopped" if self.major >= 5 else "paused": "true",
             "seedMode" if self.api >= (2, 16) else "skip_checking": "false",
         }
+        if not auto_tmm:
+            data["savepath"] = snapshot["save_path"]
         for source, target in (
             ("up_limit", "upLimit"),
             ("dl_limit", "dlLimit"),

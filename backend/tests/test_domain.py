@@ -280,14 +280,19 @@ class QBittorrentLoginTests(SimpleTestCase):
 class TrackerIconTests(SimpleTestCase):
     PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
 
-    def client(self, routes):
+    def transport(self, routes):
         import httpx
 
         def handler(request):
             status, headers, body = routes.get(str(request.url), (404, {}, b""))
             return httpx.Response(status, headers=headers, content=body)
 
-        return httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False)
+        return httpx.MockTransport(handler)
+
+    def mock_http(self, routes):
+        import httpx
+
+        return httpx.Client(transport=self.transport(routes), follow_redirects=False)
 
     def test_sniff_accepts_raster_images_only(self):
         from monitor.icons import sniff
@@ -325,7 +330,7 @@ class TrackerIconTests(SimpleTestCase):
             "https://static.rutracker.org/f.png": (200, {}, self.PNG),
             "https://rutracker.org/away": (302, {"location": "https://example.com/f.png"}, b""),
         }
-        with self.client(routes) as http:
+        with self.mock_http(routes) as http:
             self.assertEqual(
                 fetch(http, RUTRACKER, "https://rutracker.org/favicon.ico", ICON_LIMIT), self.PNG
             )
@@ -337,6 +342,48 @@ class TrackerIconTests(SimpleTestCase):
         from monitor.icons import fetch
 
         routes = {"https://rutracker.org/favicon.ico": (200, {}, self.PNG * 100)}
-        with self.client(routes) as http, self.assertRaises(DomainError) as caught:
+        with self.mock_http(routes) as http, self.assertRaises(DomainError) as caught:
             fetch(http, RUTRACKER, "https://rutracker.org/favicon.ico", 64)
         self.assertEqual(caught.exception.code, "RESPONSE_TOO_LARGE")
+
+    def test_malformed_urls_are_rejected_without_raising(self):
+        from monitor.icons import ICON_LIMIT, allowed, fetch, page_icon
+
+        self.assertFalse(allowed(RUTRACKER, "https://[::1/favicon.ico"))
+        self.assertFalse(allowed(RUTRACKER, "https://rutracker.org:abc/favicon.ico"))
+        self.assertEqual(
+            page_icon(b'<link rel="icon" href="https://[::1/f.png">', "https://rutracker.org/"), ""
+        )
+        routes = {"https://rutracker.org/favicon.ico": (302, {"location": "https://[::1/f.png"}, b"")}
+        with self.mock_http(routes) as http, self.assertRaises(DomainError) as caught:
+            fetch(http, RUTRACKER, "https://rutracker.org/favicon.ico", ICON_LIMIT)
+        # httpx itself may reject the Location header; either way it is a controlled DomainError.
+        self.assertIn(caught.exception.code, {"ICON_HOST", "NETWORK_ERROR"})
+
+    def test_redirect_to_http_or_other_port_is_rejected(self):
+        from monitor.icons import ICON_LIMIT, allowed, fetch
+
+        self.assertTrue(allowed(RUTRACKER, "https://rutracker.org:443/favicon.ico"))
+        for target in ("http://rutracker.org/f.png", "https://rutracker.org:8443/f.png"):
+            routes = {"https://rutracker.org/favicon.ico": (301, {"location": target}, b"")}
+            with self.mock_http(routes) as http, self.assertRaises(DomainError) as caught:
+                fetch(http, RUTRACKER, "https://rutracker.org/favicon.ico", ICON_LIMIT)
+            self.assertEqual(caught.exception.code, "ICON_HOST")
+
+    def test_fetch_stops_after_max_redirects(self):
+        from monitor.icons import ICON_LIMIT, fetch
+
+        routes = {"https://rutracker.org/loop": (302, {"location": "/loop"}, b"")}
+        with self.mock_http(routes) as http, self.assertRaises(DomainError) as caught:
+            fetch(http, RUTRACKER, "https://rutracker.org/loop", ICON_LIMIT)
+        self.assertEqual(caught.exception.code, "REDIRECT")
+
+    def test_download_falls_back_to_page_link_when_favicon_is_html(self):
+        from monitor.icons import download
+
+        routes = {
+            "https://rutracker.org/favicon.ico": (200, {}, b"<!doctype html><title>404</title>"),
+            "https://rutracker.org/": (200, {}, b'<head><link rel="icon" href="/s/fav.png"></head>'),
+            "https://rutracker.org/s/fav.png": (200, {}, self.PNG),
+        }
+        self.assertEqual(download(RUTRACKER, self.transport(routes)), (self.PNG, "image/png"))

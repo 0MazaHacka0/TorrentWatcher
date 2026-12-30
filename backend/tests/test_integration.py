@@ -1083,6 +1083,10 @@ class TrackerTests(IntegrationCase):
         self.assertEqual(response["X-Content-Type-Options"], "nosniff")
         cached = self.web.get("/api/v1/trackers/rutracker/icon", HTTP_IF_NONE_MATCH=response["ETag"])
         self.assertEqual(cached.status_code, 304)
+        weak = self.web.get(
+            "/api/v1/trackers/rutracker/icon", HTTP_IF_NONE_MATCH=f'"x", W/{response["ETag"]}'
+        )
+        self.assertEqual(weak.status_code, 304)
         TrackerIcon.objects.update(checked_at=timezone.now() - timedelta(days=2))
         failure = DomainError("NETWORK_ERROR", "offline")
         with patch("monitor.icons.download", side_effect=failure):

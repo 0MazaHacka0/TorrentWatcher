@@ -10,6 +10,7 @@ from django.db.models import Q
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from django.utils.http import parse_etags
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
 from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema, inline_serializer
@@ -344,7 +345,8 @@ def tracker_icon(request, key):
     """Tracker site favicon cached by the service; the browser never contacts the tracker."""
     icon = get_object_or_404(TrackerIcon.objects.exclude(sha256=""), pk=key)
     etag = f'"{icon.sha256}"'
-    if request.headers.get("If-None-Match") == etag:
+    sent = {tag.removeprefix("W/") for tag in parse_etags(request.headers.get("If-None-Match", ""))}
+    if etag in sent or "*" in sent:
         response = HttpResponse(status=304)
     else:
         response = HttpResponse(bytes(icon.data), content_type=icon.content_type)

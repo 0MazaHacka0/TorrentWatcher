@@ -131,7 +131,7 @@ def sync_tracker():
         sync_tracker_topics()
 
 
-@shared_task(name="monitor.sync_icons")
+@shared_task(name="monitor.sync_icons", soft_time_limit=600, time_limit=660)
 def sync_icons():
     """Download tracker favicons that are missing or older than a day."""
     from .icons import refresh_icons

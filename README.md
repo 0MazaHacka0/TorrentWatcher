@@ -21,7 +21,7 @@ docker compose exec api python manage.py tw_user admin
 
 ## Образы Docker Hub
 
-Workflow `.github/workflows/ci.yml` после успешных проверок backend и frontend собирает два образа для `linux/amd64` и `linux/arm64`: `<namespace>/torrentwatcher-backend` (API, worker, beat, migrate) и `<namespace>/torrentwatcher-frontend` (nginx + Vue). В pull request образы только собираются. Push в Docker Hub выполняется из `master` (теги `master`, `latest` и `sha-<commit>`) и из тегов `vX.Y.Z` (теги `X.Y.Z` и `X.Y`; `latest` релизом не переставляется). Namespace по умолчанию — `atomicpowerman`.
+Workflow `.github/workflows/ci.yml` после успешных проверок backend и frontend собирает два образа для `linux/amd64` и `linux/arm64`: `<namespace>/torrentwatcher-backend` (API, worker, beat, migrate) и `<namespace>/torrentwatcher-frontend` (nginx + Vue). В pull request образы только собираются. Push в Docker Hub выполняется из любой ветки (тег с именем ветки, `/` заменяется на `-`, и `sha-<commit>`; из `master` дополнительно `latest`) и из тегов `vX.Y.Z` (теги `X.Y.Z` и `X.Y`; `latest` релизом не переставляется). Namespace по умолчанию — `atomicpowerman`.
 
 Что нужно в настройках репозитория GitHub (**Settings → Secrets and variables → Actions**):
 

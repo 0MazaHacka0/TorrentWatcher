@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {onMounted, ref} from 'vue';
 import {api} from './api';
-import type {Fallback, Indexer, Prowlarr, Settings, Telegram} from './api';
+import type {Page, Prowlarr, Settings, Telegram, Tracker} from './api';
 import Badge from './Badge.vue';
 import Icon from './Icon.vue';
 import {announce, label, preferences, problem, tx, useSession} from './state';
@@ -9,13 +9,13 @@ import {announce, label, preferences, problem, tx, useSession} from './state';
 const props = defineProps<{page: 'indexers' | 'settings' | 'notifications'}>();
 const session = useSession();
 const prowlarr = ref<Prowlarr>();
-const fallback = ref<Fallback>();
 const telegram = ref<Telegram>();
 const settings = ref<Settings>();
-const indexers = ref<Indexer[]>([]);
-const topics = ref('');
-const trackers = ref('');
-const auxiliary = ref('');
+const indexerCount = ref<number | null>(null);
+/* Additional domains per tracker, edited as comma-separated text. */
+type DomainDraft = {topics: string; announces: string; auxiliary: string};
+const trackers = ref<Tracker[]>([]);
+const domains = ref<Record<string, DomainDraft>>({});
 const error = ref('');
 const busy = ref(false);
 const policyModes: {value: 'notify_only' | 'manual' | 'auto' | 'disabled'; detail: [string, string]}[] = [
@@ -35,20 +35,20 @@ const eventNames: Record<string,[string,string]> = {
 
 onMounted(async () => {
   try {
-    if (props.page === 'indexers') {
-      [prowlarr.value, fallback.value] = await Promise.all([api<Prowlarr>('sources/prowlarr'),api<Fallback>('sources/rutracker')]);
-      if (prowlarr.value.has_key && prowlarr.value.base_url) {
-        indexers.value = (await api<{items:Indexer[]}>('sources/prowlarr/indexers')).items;
-      }
-    } else if (props.page === 'notifications') telegram.value = await api<Telegram>('notifications/telegram');
+    if (props.page === 'indexers') prowlarr.value = await api<Prowlarr>('sources/prowlarr');
+    else if (props.page === 'notifications') telegram.value = await api<Telegram>('notifications/telegram');
     else {
       settings.value = await api<Settings>('settings');
-      topics.value = settings.value.topic_hosts.join(', ');
-      trackers.value = settings.value.announce_hosts.join(', ');
-      auxiliary.value = settings.value.auxiliary_hosts.join(', ');
+      if (session.admin) setTrackers((await api<Page<Tracker>>('trackers?page_size=200')).results);
     }
   } catch (e) { error.value = problem(e); }
 });
+function setTrackers(items: Tracker[]) {
+  trackers.value = items;
+  domains.value = Object.fromEntries(items.map(item => [item.key, {
+    topics: item.topic_hosts.join(', '), announces: item.announce_hosts.join(', '), auxiliary: item.auxiliary_hosts.join(', '),
+  }]));
+}
 async function change(task: () => Promise<void>) {
   if (busy.value) return;
   busy.value = true;
@@ -62,15 +62,9 @@ function saveProwlarr(test = false) {
     if (!prowlarr.value) return;
     prowlarr.value = await api<Prowlarr>('sources/prowlarr','PATCH',prowlarr.value);
     if (test) {
-      indexers.value = (await api<{items:Indexer[]}>('sources/prowlarr/test','POST')).items;
+      indexerCount.value = (await api<{items: unknown[]}>('sources/prowlarr/test','POST')).items.length;
       announce(tx('Prowlarr connected. Indexers loaded.', 'Prowlarr подключён. Индексаторы загружены.'));
     } else announce(tx('Prowlarr settings saved.', 'Настройки Prowlarr сохранены.'));
-  });
-}
-function saveFallback() {
-  void change(async () => {
-    fallback.value = await api<Fallback>('sources/rutracker','PATCH',fallback.value);
-    announce(tx('Fallback settings saved.', 'Настройки резервного источника сохранены.'));
   });
 }
 function saveTelegram() {
@@ -89,16 +83,26 @@ function testTelegram() {
 function saveSettings() {
   void change(async () => {
     if (!settings.value) return;
-    const split = (list: string) => list.split(',').map(value => value.trim()).filter(Boolean);
-    settings.value = await api<Settings>('settings','PATCH',{...settings.value,topic_hosts:split(topics.value),announce_hosts:split(trackers.value),auxiliary_hosts:split(auxiliary.value)});
+    settings.value = await api<Settings>('settings','PATCH',settings.value);
     announce(tx('Settings saved.', 'Настройки сохранены.'));
+  });
+}
+function saveDomains(tracker: Tracker) {
+  void change(async () => {
+    const draft = domains.value[tracker.key];
+    if (!draft) return;
+    const split = (list: string) => list.split(',').map(value => value.trim()).filter(Boolean);
+    const saved = await api<Tracker>('trackers/' + tracker.key, 'PATCH',
+      {topic_hosts: split(draft.topics), announce_hosts: split(draft.announces), auxiliary_hosts: split(draft.auxiliary)});
+    setTrackers(trackers.value.map(item => item.key === saved.key ? saved : item));
+    announce(tx('Domains saved.', 'Домены сохранены.'));
   });
 }
 </script>
 <template>
   <div class="page-heading"><div>
     <h1>{{ page === 'indexers' ? tx('Indexers','Индексаторы') : page === 'notifications' ? tx('Notifications','Уведомления') : tx('Settings','Настройки') }}</h1>
-    <p v-if="page === 'indexers'">{{ tx('Choose where TorrentWatcher looks up a replacement for the exact RuTracker topic.', 'Выберите, где TorrentWatcher ищет замену по точному ID темы RuTracker.') }}</p>
+    <p v-if="page === 'indexers'">{{ tx('Configure the Prowlarr connection used to look up replacements.', 'Подключение Prowlarr для поиска замен.') }}</p>
     <p v-else-if="page === 'notifications'">{{ tx('Send selected events through a Telegram bot.', 'Отправляйте выбранные события через Telegram-бота.') }}</p>
     <p v-else>{{ tx('Choose the replacement policy, check schedule and allowed trackers.', 'Политика замены, расписание проверок и разрешённые трекеры.') }}</p>
   </div></div>
@@ -107,37 +111,19 @@ function saveSettings() {
   <div v-if="page === 'indexers'" class="form-stack">
     <section v-if="prowlarr" class="panel form-panel">
       <div class="panel-heading"><div class="sim-heading"><span class="glyph metric-icon amber"><Icon name="indexers"/></span>
-        <div><h2>Prowlarr</h2><p>{{ tx('Select a RuTracker indexer with proxied downloads enabled.', 'Выберите индексатор RuTracker с проксированием загрузок.') }}</p></div></div>
+        <div><h2>Prowlarr</h2><p>{{ tx('Prowlarr connection shared by all trackers. Select each tracker\'s indexer in Trackers.', 'Подключение Prowlarr для всех трекеров. Индексатор выбирается в разделе «Трекеры».') }}</p></div></div>
         <Badge :state="prowlarr.enabled ? 'enabled' : 'disabled'"/></div>
       <form class="form-body" @submit.prevent="saveProwlarr()">
         <label class="toggle-row"><span><strong>{{ tx('Enable Prowlarr','Включить Prowlarr') }}</strong><small>{{ tx('First choice when searching for a replacement.', 'Основной источник при поиске замены.') }}</small></span><input v-model="prowlarr.enabled" class="switch" type="checkbox"></label>
         <label class="field"><span>{{ tx('Base URL','Базовый URL') }}</span><input v-model="prowlarr.base_url" type="url" placeholder="http://prowlarr:9696"></label>
         <label class="field"><span>{{ tx('API key','API-ключ') }}</span><input v-model="prowlarr.api_key" type="password" autocomplete="new-password" :placeholder="prowlarr.has_key ? tx('Already saved','Уже сохранён') : ''"></label>
-        <div class="form-grid">
-          <label class="field"><span>{{ tx('Indexer','Индексатор') }}</span><select v-if="indexers.length" v-model.number="prowlarr.indexer_id">
-              <option :value="0">{{ tx('Select indexer','Выберите индексатор') }}</option>
-              <option v-for="item in indexers" :key="item.id" :value="item.id" :disabled="!item.enabled || item.redirect">{{ item.name }} · {{ item.id }}{{ item.redirect ? ' · redirect' : '' }}</option>
-            </select>
-            <input v-else v-model.number="prowlarr.indexer_id" type="number" min="0" :placeholder="tx('Indexer ID','ID индексатора')">
-          </label>
-          <label class="field"><span>{{ tx('Timeout, seconds','Таймаут, секунды') }}</span><input v-model.number="prowlarr.timeout" type="number" min="2" max="60" required></label>
-        </div>
+        <label class="field"><span>{{ tx('Timeout, seconds','Таймаут, секунды') }}</span><input v-model.number="prowlarr.timeout" type="number" min="2" max="60" required></label>
+        <p v-if="indexerCount !== null"><small>{{ tx('Indexers available: ','Доступно индексаторов: ') }}{{ indexerCount }}</small></p>
         <label class="toggle-row"><span><strong>{{ tx('Verify TLS certificate','Проверять TLS-сертификат') }}</strong></span><input v-model="prowlarr.tls_verify" class="switch" type="checkbox"></label>
         <div class="form-actions">
           <button class="button secondary" type="button" :disabled="busy" @click="saveProwlarr(true)"><Icon name="activity"/>{{ tx('Save and test connection','Сохранить и проверить') }}</button>
           <button class="button primary" :disabled="busy">{{ tx('Save settings','Сохранить настройки') }}</button>
         </div>
-      </form>
-    </section>
-    <section v-if="fallback" class="panel form-panel">
-      <div class="panel-heading"><div class="sim-heading"><span class="glyph metric-icon blue"><Icon name="shield"/></span>
-        <div><h2>{{ tx('RuTracker fallback','Резервный RuTracker') }}</h2><p>{{ tx('Use your authorized RuTracker session when Prowlarr has no result.', 'Используйте свою авторизованную сессию RuTracker, когда Prowlarr не находит тему.') }}</p></div></div>
-        <Badge :state="fallback.enabled ? 'enabled' : 'disabled'"/></div>
-      <form class="form-body" @submit.prevent="saveFallback">
-        <label class="toggle-row"><span><strong>{{ tx('Enable direct fallback','Включить прямой резервный запрос') }}</strong><small>{{ tx('Used only when Prowlarr cannot establish the topic.', 'Используется, только если Prowlarr не подтвердил тему.') }}</small></span><input v-model="fallback.enabled" class="switch" type="checkbox"></label>
-        <label class="field"><span>{{ tx('Approved domain','Разрешённый домен') }}</span><input v-model="fallback.host" required></label>
-        <label class="field"><span>Cookie</span><input v-model="fallback.cookie" type="password" autocomplete="new-password" :placeholder="fallback.has_cookie ? tx('Already saved','Уже сохранена') : ''"></label>
-        <div class="form-actions"><button class="button primary" :disabled="busy">{{ tx('Save settings','Сохранить настройки') }}</button></div>
       </form>
     </section>
   </div>
@@ -210,20 +196,28 @@ function saveSettings() {
       <section class="panel form-panel">
         <div class="panel-heading"><div class="sim-heading"><span class="glyph metric-icon blue"><Icon name="link"/></span>
           <div><h2>{{ tx('Allowed domains','Разрешённые домены') }}</h2><p>{{ tx('Each domain includes its subdomains. Enter bare names, comma-separated.', 'Каждый домен включает свои поддомены. Вводите имена через запятую, без схемы и порта.') }}</p></div></div></div>
-        <form class="form-body" @submit.prevent="saveSettings">
-          <label class="field"><span>{{ tx('Additional topic domains','Дополнительные домены тем') }}</span><input v-model="topics" placeholder="mirror.example"></label>
-          <div class="domain-list">
-            <strong>{{ tx('RuTracker tracker domains','Домены трекеров RuTracker') }}</strong>
-            <div class="chips"><code v-for="host in settings.allowed_announce_domains" :key="host" class="chip">{{ host }}</code></div>
-            <small>{{ tx('They decide the tracker status. t-ru.org covers bt.t-ru.org, bt2.t-ru.org, bt3.t-ru.org, bt4.t-ru.org.', 'Определяют статус раздачи. t-ru.org покрывает bt.t-ru.org, bt2.t-ru.org, bt3.t-ru.org, bt4.t-ru.org.') }}</small>
-          </div>
-          <label class="field"><span>{{ tx('Additional tracker domains','Дополнительные домены трекеров') }}</span><input v-model="trackers" placeholder="tracker.example"></label>
-          <div class="domain-list">
-            <strong>{{ tx('Auxiliary trackers','Вспомогательные трекеры') }}</strong>
-            <div class="chips"><code v-for="host in settings.allowed_auxiliary_hosts" :key="host" class="chip">{{ host }}</code></div>
-            <small>{{ tx('Permitted in a replacement file next to RuTracker trackers but ignored for the tracker status.', 'Допускаются в файле замены рядом с трекерами RuTracker, но не влияют на статус раздачи.') }}</small>
-          </div>
-          <label class="field"><span>{{ tx('Additional auxiliary trackers','Дополнительные вспомогательные трекеры') }}</span><input v-model="auxiliary" placeholder="retracker.example"></label>
+        <p v-if="!trackers.length" class="form-body"><small>{{ tx('Add a tracker in Trackers to configure its domains.', 'Добавьте трекер в разделе «Трекеры», чтобы настроить его домены.') }}</small></p>
+        <form v-for="tracker in trackers" :key="tracker.key" class="form-body" @submit.prevent="saveDomains(tracker)">
+          <h3 class="field-legend">{{ tx('Tracker domains','Домены трекеров') }} {{ tracker.name }}</h3>
+          <template v-if="domains[tracker.key]">
+            <div class="domain-list">
+              <strong>{{ tx('Topic domains','Домены тем') }}</strong>
+              <div class="chips"><code v-for="host in tracker.allowed_topic_hosts" :key="host" class="chip">{{ host }}</code></div>
+            </div>
+            <label class="field"><span>{{ tx('Additional topic domains','Дополнительные домены тем') }}</span><input v-model="domains[tracker.key].topics" placeholder="mirror.example"></label>
+            <div class="domain-list">
+              <strong>{{ tx('Announce domains','Домены анонсов') }}</strong>
+              <div class="chips"><code v-for="host in tracker.allowed_announce_domains" :key="host" class="chip">{{ host }}</code></div>
+              <small>{{ tx('They decide the tracker status.', 'Определяют статус раздачи.') }}</small>
+            </div>
+            <label class="field"><span>{{ tx('Additional tracker domains','Дополнительные домены трекеров') }}</span><input v-model="domains[tracker.key].announces" placeholder="tracker.example"></label>
+            <div class="domain-list">
+              <strong>{{ tx('Auxiliary trackers','Вспомогательные трекеры') }}</strong>
+              <div class="chips"><code v-for="host in tracker.allowed_auxiliary_domains" :key="host" class="chip">{{ host }}</code></div>
+              <small>{{ tx(`Permitted in a replacement file next to ${tracker.name} trackers but ignored for the tracker status.`, `Допускаются в файле замены рядом с трекерами ${tracker.name}, но не влияют на статус раздачи.`) }}</small>
+            </div>
+            <label class="field"><span>{{ tx('Additional auxiliary trackers','Дополнительные вспомогательные трекеры') }}</span><input v-model="domains[tracker.key].auxiliary" placeholder="retracker.example"></label>
+          </template>
           <div class="form-actions"><button class="button primary" :disabled="busy">{{ tx('Save domains','Сохранить домены') }}</button></div>
         </form>
       </section>

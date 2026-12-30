@@ -11,9 +11,9 @@ export const preferences = {
 
 export const i18n = createI18n({
   legacy: false, locale: preferences.locale.value, fallbackLocale: 'en', messages: {
-    en: { overview: 'Overview', torrents: 'Torrents', clients: 'Download clients', indexers: 'Indexers',
+    en: { overview: 'Overview', torrents: 'Torrents', clients: 'Download clients', indexers: 'Indexers', trackers: 'Trackers',
       updates: 'Updates', activity: 'Activity logs', settings: 'Settings', notifications: 'Notifications' },
-    ru: { overview: 'Обзор', torrents: 'Торренты', clients: 'Клиенты загрузки', indexers: 'Индексаторы',
+    ru: { overview: 'Обзор', torrents: 'Торренты', clients: 'Клиенты загрузки', indexers: 'Индексаторы', trackers: 'Трекеры',
       updates: 'Обновления', activity: 'Журнал', settings: 'Настройки', notifications: 'Уведомления' },
   },
 });

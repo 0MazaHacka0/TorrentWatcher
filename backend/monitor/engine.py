@@ -8,9 +8,9 @@ from django.utils import timezone
 
 from .adapters import ProwlarrAPI, QBittorrent, resolve_fallback
 from .diagnostics import debug_event
-from .identity import CHECKING, STOPPED, WRITING, DomainError, classify_trackers, comment_topics
+from .identity import CHECKING, STOPPED, WRITING, DomainError, classify_trackers
 from .metadata import normalized_path, parse_torrent, verify_announces
-from .models import Binding, Client, Fallback, Job, Policy, Prowlarr
+from .models import Binding, Client, Job, Policy, Prowlarr
 from .security import decrypt, encrypt
 from .services import (
     advance,
@@ -23,6 +23,7 @@ from .services import (
     observe,
     policy,
     safe_snapshot,
+    trackers,
 )
 
 MUTATIONS = ("stop_old", "add_new", "recheck", "start_new", "retire", "rollback")
@@ -104,15 +105,16 @@ def layout_diff(previous, metadata):
     }
 
 
-def source_candidate(job, settings, query, current):
+def source_candidate(job, configured, query, current):
+    topic = job.binding.topic
+    tracker = configured.get(topic.tracker_id)
     prow = Prowlarr.objects.filter(pk=1, enabled=True).first()
     try:
         if not prow:
             raise DomainError("SOURCE_NOT_CONFIGURED", "Enable and configure Prowlarr first.")
-        return ProwlarrAPI(prow).resolve(job.binding.topic, query, current, settings)
+        return ProwlarrAPI(prow).resolve(topic, query, current, tracker, configured)
     except DomainError as error:
-        fallback = Fallback.objects.filter(pk=1, enabled=True).first()
-        if not fallback or error.code not in {
+        if not tracker.fallback_enabled or error.code not in {
             "SOURCE_UNRESOLVED",
             "NETWORK_ERROR",
             "RATE_LIMIT",
@@ -120,7 +122,7 @@ def source_candidate(job, settings, query, current):
         }:
             raise
         event("warning", "prowlarr", str(error), code=error.code, job=job)
-        return resolve_fallback(fallback, job.binding.topic, current, settings)
+        return resolve_fallback(tracker, configured, topic, current)
 
 
 def confirm_writers(job, api, snapshot, metadata):
@@ -133,23 +135,25 @@ def confirm_writers(job, api, snapshot, metadata):
     )
 
     settings = config()
+    configured = trackers()
+    topic = job.binding.topic
 
     def same_topic_stopped(client_api, row):
         # Optional: a stopped torrent of the same tracker topic does not write to the path.
         # Identity comes from the exact topic ID in its comment, never from the name.
-        ids: set[str] = set()
+        refs: set = set()
         allowed = settings.ignore_stopped_topic_overlap and row.get("state") in STOPPED
         if allowed:
             comment = row.get("comment")
             if not isinstance(comment, str) or not comment:
                 comment = client_api.properties(row["hash"]).get("comment", "")
-            ids = comment_topics(comment, settings.topic_hosts)
-            allowed = ids == {job.binding.topic.external_id}
+            refs = configured.refs(comment)
+            allowed = refs == {(topic.tracker_id, topic.external_id)}
         debug_event(
             "update.path_overlap_ignored" if allowed else "update.path_overlap",
             info_hash=row.get("hash"),
             state=row.get("state"),
-            comment_topics=sorted(ids),
+            comment_topics=sorted(f"{ref.tracker}:{ref.external_id}" for ref in refs),
             option_enabled=settings.ignore_stopped_topic_overlap,
         )
         return allowed
@@ -337,13 +341,13 @@ def finish(job, state, code="", message=""):
         )
 
 
-def prepare(job, api, settings, old, *, install=False, approval=True):
+def prepare(job, api, settings, configured, old, *, install=False, approval=True):
     stage(job, "resolving")
     base = safe_snapshot(old) if old else job.detail["install"]
     old_hash = old["hash"] if old else ""
     query = job.binding.topic.title or (old.get("name") if old else "")
     guard(bool(query), "SEARCH_TITLE_REQUIRED", "Set a search title for this topic.")
-    candidate = source_candidate(job, settings, query, old_hash)
+    candidate = source_candidate(job, configured, query, old_hash)
     stage(job, "validating")
     job.previous_hash, job.target_hash = old_hash, candidate.metadata.hash
     prior = (
@@ -423,7 +427,7 @@ def prepare(job, api, settings, old, *, install=False, approval=True):
         return finish(
             job, "awaiting_approval", "APPROVAL", "An exact replacement passed preflight and awaits approval."
         )
-    return apply(job, api, settings, old)
+    return apply(job, api, settings, configured, old)
 
 
 def settings_key(item):
@@ -445,14 +449,15 @@ def settings_key(item):
     }
 
 
-def apply(job, api, settings, old):
+def apply(job, api, settings, configured, old):
     from django.utils.dateparse import parse_datetime
 
     snapshot = job.detail["snapshot"]
     previous, target = job.previous_hash, job.target_hash
     payload = decrypt(job.target_blob)
     metadata = parse_torrent(payload)
-    verify_announces(metadata, settings.announce_hosts, settings.auxiliary_hosts)
+    tracker = configured.get(job.binding.topic.tracker_id)
+    verify_announces(metadata, tracker)
     guard(
         metadata.hash == target and not expected(job, api, target),
         "TARGET_EXISTS",
@@ -500,7 +505,10 @@ def apply(job, api, settings, old):
         )
         if job.kind == "check" and not job.detail.get("approved"):
             guard(
-                classify_trackers(api.trackers(previous), settings.announce_hosts) == "not_registered",
+                classify_trackers(
+                    api.trackers(previous), tracker.announce_domains, tracker.definition.unregistered_messages
+                )
+                == "not_registered",
                 "TRACKER_CHANGED",
                 "The tracker no longer reports Not Registered.",
             )
@@ -864,6 +872,7 @@ def rollback(job, api):
 
 def run_open_job(job):
     settings = config()
+    configured = trackers()
     binding = job.binding
     guard(binding and binding.client.enabled, "DISABLED", "The assigned client is disabled or unlinked.")
     connected = False
@@ -889,8 +898,8 @@ def run_open_job(job):
             if action == "rollback":
                 return rollback(job, api)
             if action == "approve":
-                old = locate(binding, api, settings)
-                return apply(job, api, settings, old)
+                old = locate(binding, api, configured)
+                return apply(job, api, settings, configured, old)
             if (
                 not binding.enabled
                 or not binding.topic.enabled
@@ -900,7 +909,7 @@ def run_open_job(job):
                 binding.save(update_fields=["next_check"])
                 return finish(job, "no_change", "DISABLED", "Monitoring is disabled for this assignment.")
             try:
-                old = observe(job, api, settings)
+                old = observe(job, api, settings, configured)
             except DomainError as exc:
                 binding.next_check = advance(binding, settings, timezone.now())
                 binding.save(update_fields=["next_check"])
@@ -909,12 +918,14 @@ def run_open_job(job):
                 guard(
                     old is None and not binding.active_hash, "ALREADY_BOUND", "A torrent is already assigned."
                 )
-                return prepare(job, api, settings, None, install=True)
+                return prepare(job, api, settings, configured, None, install=True)
             if not old:
                 return finish(job, "no_change", "MISSING", "No torrent matched on the assigned client.")
             if job.kind == "plan":
                 # An operator-requested plan runs straight through under the automatic policy.
-                return prepare(job, api, settings, old, approval=policy(binding, settings) != Policy.AUTO)
+                return prepare(
+                    job, api, settings, configured, old, approval=policy(binding, settings) != Policy.AUTO
+                )
             confirmed = binding.consecutive >= settings.confirmation_checks
             if binding.announce == "not_registered" and binding.consecutive >= 1:
                 # Notify on the first observation; the dedup key keeps it to one message per hash.
@@ -936,7 +947,7 @@ def run_open_job(job):
                 return finish(
                     job, "no_change", "CHECKED", "Notification-only policy recorded the tracker issue."
                 )
-            return prepare(job, api, settings, old, approval=mode != Policy.AUTO)
+            return prepare(job, api, settings, configured, old, approval=mode != Policy.AUTO)
     except DomainError as error:
         if error.code in {"NETWORK_ERROR", "AUTH_ERROR"} and not connected:
             if client_offline(binding.client, error):

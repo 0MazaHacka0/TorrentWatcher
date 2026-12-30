@@ -8,6 +8,7 @@ const drawings: Record<string, string> = {
   overview: '<rect x="3" y="3" width="7" height="7" rx="1.3"/><rect x="14" y="3" width="7" height="7" rx="1.3"/><rect x="3" y="14" width="7" height="7" rx="1.3"/><rect x="14" y="14" width="7" height="7" rx="1.3"/>',
   torrents: '<path d="m12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/>',
   clients: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01M16 7.5h1M16 16.5h1"/>',
+  trackers: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.3 2.4 3.5 5.2 3.5 8.5s-1.2 6.1-3.5 8.5c-2.3-2.4-3.5-5.2-3.5-8.5s1.2-6.1 3.5-8.5Z"/>',
   indexers: '<circle cx="12" cy="12" r="8.5"/><path d="M12 8a4 4 0 1 0 4 4m-4 0 7.5-7.5"/><circle cx="12" cy="12" r="1"/>',
   activity: '<path d="M3 12h5l3-7 4 14 3-7h3"/>',
   settings: '<path d="M4 7h16M4 17h16"/><circle cx="8" cy="7" r="2.4" fill="var(--icon-bg, var(--panel))"/><circle cx="16" cy="17" r="2.4" fill="var(--icon-bg, var(--panel))"/>',

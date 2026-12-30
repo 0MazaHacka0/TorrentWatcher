@@ -15,15 +15,14 @@ from .identity import (
     QB_STATES,
     STOPPED,
     DomainError,
-    allowed_announce_domains,
     announce_host,
     approved_announce_host,
     classify_trackers,
-    comment_topics,
     unregistered_message,
 )
-from .models import Binding, Client, Delivery, Event, GlobalConfig, Job, Telegram, Topic
+from .models import Binding, Client, Delivery, Event, GlobalConfig, Job, Telegram, Topic, Tracker
 from .security import redacted
+from .trackers import REGISTRY, TopicRef, TrackerDefinition, Trackers, TrackerSettings
 
 OPEN = ("queued", "running", "awaiting_approval", "uncertain", "cleanup_pending")
 LOCAL_LOCK = threading.RLock()
@@ -46,6 +45,41 @@ NOTIFICATION_CODES = {
 
 def config():
     return GlobalConfig.objects.get_or_create(pk=1)[0]
+
+
+def definition_for(key: str) -> TrackerDefinition:
+    """The code definition; a removed module yields an inert placeholder that matches nothing."""
+    return REGISTRY.get(key) or TrackerDefinition(
+        key=key, name=key, canonical_host="", topic_hosts=(), announce_domains=(), auxiliary_domains=()
+    )
+
+
+def tracker_settings(row: Tracker) -> TrackerSettings:
+    return TrackerSettings.build(
+        definition_for(row.key),
+        indexer_id=row.indexer_id,
+        fallback_enabled=row.fallback_enabled,
+        fallback_host=row.fallback_host,
+        cookie_cipher=bytes(row.cookie_cipher or b""),
+        topic_hosts=row.topic_hosts,
+        announce_hosts=row.announce_hosts,
+        auxiliary_hosts=row.auxiliary_hosts,
+    )
+
+
+def trackers() -> Trackers:
+    """Configured trackers merged with their code definitions; a plain DB read."""
+    items = []
+    for row in Tracker.objects.all():
+        if row.key not in REGISTRY:
+            debug_event("tracker.unknown_kind", key=row.key)
+            continue
+        items.append(tracker_settings(row))
+    return Trackers(items)
+
+
+def topic_ref(topic) -> TopicRef:
+    return TopicRef(topic.tracker_id, topic.external_id)
 
 
 @contextmanager
@@ -170,7 +204,7 @@ def safe_snapshot(row):
     return result
 
 
-def inventory(api, settings, rows=None, limit=1000):
+def inventory(api, configured: Trackers, rows=None, limit=1000):
     torrents = api.info() if rows is None else rows
     if len(torrents) > limit:
         raise DomainError(
@@ -179,12 +213,12 @@ def inventory(api, settings, rows=None, limit=1000):
     for row in torrents:
         hash_ = row.get("hash", "")
         if HASH.fullmatch(hash_):
-            ids = comment_topics(api.properties(hash_).get("comment", ""), settings.topic_hosts)
-            yield row, ids
+            yield row, configured.refs(api.properties(hash_).get("comment", ""))
 
 
-def locate(binding, api, settings, retired=None):
+def locate(binding, api, configured: Trackers, retired=None):
     retired = retired if retired is not None else set()
+    wanted = {topic_ref(binding.topic)}
     if binding.active_hash:
         row = api.torrent(binding.active_hash)
         if not row:
@@ -196,17 +230,18 @@ def locate(binding, api, settings, retired=None):
                 result="hash_not_found",
             )
             return None
-        ids = comment_topics(api.properties(binding.active_hash).get("comment", ""), settings.topic_hosts)
+        ids = configured.refs(api.properties(binding.active_hash).get("comment", ""))
         debug_event(
             "qbittorrent.locate",
             client_id=str(binding.client_id),
             topic_id=binding.topic.external_id,
             info_hash=binding.active_hash,
             result="found",
-            comment_topics=sorted(ids),
+            tracker=binding.topic.tracker_id,
+            comment_topics=sorted(f"{ref.tracker}:{ref.external_id}" for ref in ids),
         )
-        if ids != {binding.topic.external_id}:
-            # A verified Prowlarr-only candidate may have no RuTracker URL in its comment.
+        if ids != wanted:
+            # A verified Prowlarr-only candidate may have no tracker topic URL in its comment.
             proved = binding.jobs.filter(
                 target_hash=binding.active_hash,
                 state__in=["succeeded", "cleanup_pending"],
@@ -220,8 +255,8 @@ def locate(binding, api, settings, retired=None):
 
     rows = api.info()
     matches = []
-    for row, ids in inventory(api, settings, rows):
-        if ids == {binding.topic.external_id} and row["hash"] not in retired:
+    for row, ids in inventory(api, configured, rows):
+        if ids == wanted and row["hash"] not in retired:
             matches.append(row)
     debug_event(
         "qbittorrent.locate",
@@ -240,8 +275,9 @@ def locate(binding, api, settings, retired=None):
     return matches[0] if matches else None
 
 
-def observe(job, api, settings):
+def observe(job, api, settings, configured: Trackers):
     binding = job.binding
+    tracker = configured.get(binding.topic.tracker_id)
     now = timezone.now()
     retired = set(
         binding.jobs.filter(state__in=["succeeded", "cleanup_pending"])
@@ -250,7 +286,7 @@ def observe(job, api, settings):
     )
     previous_announce = binding.announce
     old_count = binding.consecutive
-    existing = locate(binding, api, settings, retired)
+    existing = locate(binding, api, configured, retired)
     binding.observed_at = binding.state_at = now
     binding.next_check = advance(binding, settings, now)
     if not existing:
@@ -266,14 +302,17 @@ def observe(job, api, settings):
     binding.snapshot = state
     binding.state = state["state"]
     trackers = api.trackers(hash_)
-    binding.announce = classify_trackers(trackers, settings.announce_hosts)
+    binding.announce = classify_trackers(
+        trackers, tracker.announce_domains, tracker.definition.unregistered_messages
+    )
     if debug_enabled():
-        domains = allowed_announce_domains(settings.announce_hosts)
+        domains = list(tracker.announce_domains)
         raw_state = existing.get("state")
         debug_event(
             "qbittorrent.observation",
             job_id=str(job.pk),
             client_id=str(binding.client_id),
+            tracker=tracker.key,
             info_hash=hash_,
             state=binding.state if binding.state in QB_STATES else "unknown",
             qb_state=raw_state
@@ -291,7 +330,9 @@ def observe(job, api, settings):
                 {
                     "host": announce_host(item.get("url")),
                     "status": item["status"] if type(item.get("status")) is int else None,
-                    "unregistered_message": unregistered_message(item.get("msg")),
+                    "unregistered_message": unregistered_message(
+                        item.get("msg"), tracker.definition.unregistered_messages
+                    ),
                     "relevant": approved_announce_host(announce_host(item.get("url")), domains),
                     "tier": item["tier"] if type(item.get("tier")) is int else None,
                     "scheme": tracker_url_details(item.get("url"))["scheme"],

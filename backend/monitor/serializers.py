@@ -4,17 +4,19 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from croniter import croniter
 from rest_framework import serializers
 
-from .identity import (
-    DOMAIN,
-    HASH,
-    DomainError,
-    allowed_announce_domains,
-    allowed_auxiliary_domains,
-    parse_topic,
-)
-from .models import Binding, Client, Event, Fallback, GlobalConfig, Job, Prowlarr, Telegram, Topic
+from .identity import DOMAIN, HASH, DomainError, approved_announce_host
+from .models import Binding, Client, Event, GlobalConfig, Job, Prowlarr, Telegram, Topic, Tracker
 from .security import encrypt, endpoint
-from .services import NOTIFICATION_CODES, config
+from .services import NOTIFICATION_CODES, definition_for, tracker_settings, trackers
+from .trackers import REGISTRY, TrackerSettings
+
+
+def hosts(value):
+    if not isinstance(value, list) or len(value) > 10:
+        raise serializers.ValidationError("Provide up to 10 bare domain names.")
+    if any(not isinstance(host, str) or len(host) > 253 or not DOMAIN.fullmatch(host) for host in value):
+        raise serializers.ValidationError("Provide bare domain names without wildcards, ports or schemes.")
+    return sorted({host.lower() for host in value})
 
 
 class ConfigSerializer(serializers.ModelSerializer):
@@ -87,18 +89,86 @@ class ProwlarrSerializer(ConfigSerializer):
 
     class Meta:
         model = Prowlarr
-        fields = ["base_url", "api_key", "has_key", "indexer_id", "enabled", "timeout", "tls_verify"]
+        fields = ["base_url", "api_key", "has_key", "enabled", "timeout", "tls_verify"]
 
 
-class FallbackSerializer(ConfigSerializer):
-    cookie = serializers.CharField(required=False, allow_blank=True, write_only=True, max_length=5000)
+def host_list(help_text):
+    return serializers.ListField(
+        child=serializers.CharField(max_length=253), max_length=10, required=False, help_text=help_text
+    )
+
+
+class TrackerSerializer(ConfigSerializer):
+    key = serializers.ChoiceField(choices=sorted(REGISTRY))
+    name = serializers.SerializerMethodField()
+    indexer_id = serializers.IntegerField(min_value=0, required=False)
+    fallback_host = serializers.CharField(max_length=253, required=False, allow_blank=True)
+    cookie = serializers.CharField(
+        required=False, allow_blank=True, write_only=True, trim_whitespace=False, max_length=5000
+    )
+    clear_cookie = serializers.BooleanField(required=False, write_only=True)
     has_cookie = serializers.SerializerMethodField()
+    topic_hosts = host_list("Additional exact topic hosts (mirrors).")
+    announce_hosts = host_list("Additional authoritative announce domains. Each includes its subdomains.")
+    auxiliary_hosts = host_list(
+        "Additional trackers permitted in a replacement file that never decide registration status. "
+        "Each includes its subdomains."
+    )
+    builtin_topic_hosts = serializers.SerializerMethodField()
+    builtin_announce_domains = serializers.SerializerMethodField()
+    builtin_auxiliary_domains = serializers.SerializerMethodField()
+    allowed_topic_hosts = serializers.SerializerMethodField()
+    allowed_announce_domains = serializers.SerializerMethodField()
+    allowed_auxiliary_domains = serializers.SerializerMethodField()
+    topics = serializers.SerializerMethodField()
+    url_example = serializers.SerializerMethodField()
+    prowlarr_definitions = serializers.SerializerMethodField()
     encrypted_fields = {"cookie": "cookie_cipher"}
 
-    def validate_host(self, value):
-        value = value.casefold()
-        if not parse_topic(f"https://{value}/forum/viewtopic.php?t=1", config().topic_hosts):
-            raise serializers.ValidationError("Select an approved RuTracker host.")
+    validate_topic_hosts = staticmethod(hosts)
+    validate_announce_hosts = staticmethod(hosts)
+    validate_auxiliary_hosts = staticmethod(hosts)
+
+    @staticmethod
+    def runtime(obj: Tracker) -> TrackerSettings:
+        return tracker_settings(obj)
+
+    def get_name(self, obj: Tracker) -> str:
+        return definition_for(obj.key).name
+
+    def get_has_cookie(self, obj: Tracker) -> bool:
+        return bool(obj.cookie_cipher)
+
+    def get_builtin_topic_hosts(self, obj: Tracker) -> list[str]:
+        return list(definition_for(obj.key).topic_hosts)
+
+    def get_builtin_announce_domains(self, obj: Tracker) -> list[str]:
+        return list(definition_for(obj.key).announce_domains)
+
+    def get_builtin_auxiliary_domains(self, obj: Tracker) -> list[str]:
+        return list(definition_for(obj.key).auxiliary_domains)
+
+    def get_allowed_topic_hosts(self, obj: Tracker) -> list[str]:
+        return list(self.runtime(obj).topic_hosts)
+
+    def get_allowed_announce_domains(self, obj: Tracker) -> list[str]:
+        return list(self.runtime(obj).announce_domains)
+
+    def get_allowed_auxiliary_domains(self, obj: Tracker) -> list[str]:
+        return list(self.runtime(obj).auxiliary_domains)
+
+    def get_topics(self, obj: Tracker) -> int:
+        return obj.topics.count()
+
+    def get_url_example(self, obj: Tracker) -> str:
+        return definition_for(obj.key).url_example
+
+    def get_prowlarr_definitions(self, obj: Tracker) -> list[str]:
+        return list(definition_for(obj.key).prowlarr_definitions)
+
+    def validate_key(self, value):
+        if self.instance and value != self.instance.key:
+            raise serializers.ValidationError("The tracker type cannot be changed.")
         return value
 
     def validate_cookie(self, value):
@@ -106,42 +176,80 @@ class FallbackSerializer(ConfigSerializer):
             raise serializers.ValidationError("Enter the HTTP Cookie header value.")
         return value
 
-    def get_has_cookie(self, obj) -> bool:
-        return bool(obj.cookie_cipher)
+    def validate(self, attrs):
+        key = self.instance.key if self.instance else attrs.get("key")
+        if key not in REGISTRY:
+            raise serializers.ValidationError({"key": "Select a supported tracker."})
+        definition = REGISTRY[key]
+        current = self.instance
+        candidate = TrackerSettings.build(
+            definition,
+            topic_hosts=attrs.get("topic_hosts", current.topic_hosts if current else []),
+            announce_hosts=attrs.get("announce_hosts", current.announce_hosts if current else []),
+            auxiliary_hosts=attrs.get("auxiliary_hosts", current.auxiliary_hosts if current else []),
+        )
+        host = attrs.get("fallback_host", current.fallback_host if current else "").casefold()
+        if host and host not in candidate.topic_hosts:
+            raise serializers.ValidationError(
+                {"fallback_host": f"Select an approved {definition.name} host."}
+            )
+        if "fallback_host" in attrs:
+            attrs["fallback_host"] = host
+        for other in trackers():
+            if other.key == key:
+                continue
+            for value in candidate.topic_hosts:
+                if value in other.topic_hosts:
+                    raise serializers.ValidationError(f"The domain {value} already belongs to {other.name}.")
+            for value in candidate.announce_domains:
+                if any(
+                    approved_announce_host(value, [domain]) or approved_announce_host(domain, [value])
+                    for domain in other.announce_domains
+                ):
+                    raise serializers.ValidationError(f"The domain {value} already belongs to {other.name}.")
+        if attrs.pop("clear_cookie", False):
+            attrs["cookie"] = ""
+            attrs["clear_secret"] = True
+        return attrs
 
     class Meta:
-        model = Fallback
-        fields = ["host", "enabled", "cookie", "has_cookie"]
+        model = Tracker
+        fields = [
+            "key",
+            "name",
+            "indexer_id",
+            "fallback_enabled",
+            "fallback_host",
+            "cookie",
+            "clear_cookie",
+            "has_cookie",
+            "topic_hosts",
+            "announce_hosts",
+            "auxiliary_hosts",
+            "builtin_topic_hosts",
+            "builtin_announce_domains",
+            "builtin_auxiliary_domains",
+            "allowed_topic_hosts",
+            "allowed_announce_domains",
+            "allowed_auxiliary_domains",
+            "topics",
+            "url_example",
+            "prowlarr_definitions",
+            "created_at",
+        ]
+        read_only_fields = ["created_at"]
 
 
 class SettingsSerializer(serializers.ModelSerializer):
-    allowed_announce_domains = serializers.SerializerMethodField()
-    announce_hosts = serializers.ListField(
-        child=serializers.CharField(max_length=253),
-        max_length=10,
-        required=False,
-        help_text="Additional tracker domains. Each includes its subdomains.",
-    )
-    allowed_auxiliary_hosts = serializers.SerializerMethodField()
-    auxiliary_hosts = serializers.ListField(
-        child=serializers.CharField(max_length=253),
-        max_length=10,
-        required=False,
-        help_text=(
-            "Additional trackers permitted in a replacement file that never decide registration status. "
-            "Each includes its subdomains."
-        ),
-    )
     check_minutes = serializers.IntegerField(min_value=1, max_value=10080, required=False)
-    sync_minutes = serializers.IntegerField(min_value=1, max_value=1440, required=False)
+    sync_minutes = serializers.IntegerField(
+        min_value=1,
+        max_value=1440,
+        required=False,
+        help_text="Interval of the read-only torrent state refresh from clients.",
+    )
     confirmation_checks = serializers.IntegerField(min_value=1, max_value=5, required=False)
     log_retention_days = serializers.IntegerField(min_value=1, max_value=365, required=False)
-
-    def get_allowed_announce_domains(self, obj: GlobalConfig) -> list[str]:
-        return allowed_announce_domains(obj.announce_hosts)
-
-    def get_allowed_auxiliary_hosts(self, obj: GlobalConfig) -> list[str]:
-        return allowed_auxiliary_domains(obj.auxiliary_hosts)
 
     def validate_timezone(self, value):
         try:
@@ -149,20 +257,6 @@ class SettingsSerializer(serializers.ModelSerializer):
         except (ValueError, ZoneInfoNotFoundError) as error:
             raise serializers.ValidationError("Use an IANA time zone, for example Europe/Moscow.") from error
         return value
-
-    @staticmethod
-    def hosts(value):
-        if not isinstance(value, list) or len(value) > 10:
-            raise serializers.ValidationError("Provide up to 10 bare domain names.")
-        if any(not isinstance(host, str) or len(host) > 253 or not DOMAIN.fullmatch(host) for host in value):
-            raise serializers.ValidationError(
-                "Provide bare domain names without wildcards, ports or schemes."
-            )
-        return sorted({host.lower() for host in value})
-
-    validate_topic_hosts = hosts
-    validate_announce_hosts = hosts
-    validate_auxiliary_hosts = hosts
 
     class Meta:
         model = GlobalConfig
@@ -208,6 +302,7 @@ class BindingSerializer(ScheduleSerializer):
             "observed_at",
             "snapshot",
         ]
+        extra_kwargs = {"state_at": {"help_text": "When the torrent state was last read from the client."}}
         read_only_fields = [
             "id",
             "state",
@@ -226,19 +321,26 @@ class TopicSerializer(ScheduleSerializer):
         child=serializers.UUIDField(), required=False, write_only=True, max_length=100
     )
     url = serializers.URLField(max_length=300)
+    tracker = serializers.CharField(source="tracker_id", read_only=True)
+    tracker_name = serializers.SerializerMethodField()
+
+    def get_tracker_name(self, obj: Topic) -> str:
+        return definition_for(obj.tracker_id).name
 
     def validate_url(self, value):
-        topic_id = parse_topic(value, config().topic_hosts)
-        if not topic_id:
-            raise serializers.ValidationError("Enter an approved RuTracker topic URL.")
-        if self.instance and self.instance.external_id != topic_id:
+        ref = trackers().parse_url(value)
+        if not ref:
+            raise serializers.ValidationError("Enter a topic URL of an added tracker.")
+        if self.instance and (self.instance.tracker_id, self.instance.external_id) != ref:
             raise serializers.ValidationError("An existing topic ID cannot be changed.")
-        return "https://rutracker.org/forum/viewtopic.php?t=" + topic_id
+        return REGISTRY[ref.tracker].topic_url(ref.external_id)
 
     class Meta:
         model = Topic
         fields = [
             "id",
+            "tracker",
+            "tracker_name",
             "external_id",
             "url",
             "title",

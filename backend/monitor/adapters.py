@@ -1,15 +1,15 @@
 import json
 import re
 from dataclasses import dataclass
-from html.parser import HTMLParser
-from urllib.parse import parse_qs, urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
 from .diagnostics import debug_enabled, debug_event, safe_text
-from .identity import DomainError, comment_topics, parse_topic
+from .identity import DomainError
 from .metadata import MAX_TORRENT, TorrentMetadata, parse_torrent, verify_announces
 from .security import decrypt, endpoint, origin
+from .trackers import Trackers, TrackerSettings
 
 # qBittorrent operations whose reply is a short status text or a small JSON summary without secrets.
 TEXT_OPERATIONS = {
@@ -286,7 +286,6 @@ class ProwlarrAPI:
         if not config.base_url or not config.secret_cipher:
             raise DomainError("SOURCE_NOT_CONFIGURED", "Configure Prowlarr and an API key first.")
         self.base = endpoint(config.base_url)
-        self.indexer = config.indexer_id
         self.timeout = config.timeout
         self.verify = config.tls_verify
         self.key = decrypt(config.secret_cipher).decode()
@@ -308,18 +307,19 @@ class ProwlarrAPI:
                 "enabled": bool(row.get("enable")),
                 "protocol": row.get("protocol"),
                 "redirect": bool(row.get("redirect")),
+                "definition": str(row.get("definitionName") or "")[:100],
             }
             for row in result
         ]
 
-    def download_url(self, value):
+    def download_url(self, value, indexer):
         if not isinstance(value, str) or not value:
             raise DomainError("MISSING_DOWNLOAD", "The indexer did not return a proxied torrent file.")
         try:
             parsed = urlsplit(urljoin(self.base + "/", value))
             allowed = {
-                urlsplit(self.base).path + f"/{self.indexer}/download",
-                urlsplit(self.base).path + f"/api/v1/indexer/{self.indexer}/download",
+                urlsplit(self.base).path + f"/{indexer}/download",
+                urlsplit(self.base).path + f"/api/v1/indexer/{indexer}/download",
             }
             if (
                 origin(parsed.geturl()) != origin(self.base)
@@ -334,10 +334,16 @@ class ProwlarrAPI:
             ) from error
         return parsed.geturl()
 
-    def resolve(self, topic, query, current, settings):
-        if self.indexer < 1:
-            raise DomainError("INDEXER_REQUIRED", "Select the RuTracker indexer in Prowlarr settings.")
-        params = {"indexerIds": self.indexer, "type": "search", "query": query[:180], "limit": 100}
+    @staticmethod
+    def indexer_for(tracker: TrackerSettings) -> int:
+        if tracker.indexer_id < 1:
+            raise DomainError("INDEXER_REQUIRED", f"Select the {tracker.name} indexer in Trackers.")
+        return tracker.indexer_id
+
+    def resolve(self, topic, query, current, tracker: TrackerSettings, trackers: Trackers):
+        indexer = self.indexer_for(tracker)
+        ref = tracker.ref(topic.external_id)
+        params = {"indexerIds": indexer, "type": "search", "query": query[:180], "limit": 100}
         with self.client() as http:
             rows = decode_json(
                 read_response(http, "GET", self.base + "/api/v1/search", params=params, service="Prowlarr"),
@@ -346,9 +352,8 @@ class ProwlarrAPI:
             matches = [
                 row
                 for row in rows
-                if row.get("indexerId") == self.indexer
-                and parse_topic(row.get("infoUrl") or row.get("commentUrl"), settings.topic_hosts)
-                == topic.external_id
+                if row.get("indexerId") == indexer
+                and tracker.parse(row.get("infoUrl") or row.get("commentUrl")) == topic.external_id
             ]
             if len(matches) > 6:
                 raise DomainError(
@@ -356,15 +361,15 @@ class ProwlarrAPI:
                 )
             candidates = {}
             for row in matches:
-                target = self.download_url(row.get("downloadUrl"))
+                target = self.download_url(row.get("downloadUrl"), indexer)
                 payload = read_response(http, "GET", target, limit=MAX_TORRENT, service="Prowlarr")
                 parsed = parse_torrent(payload)
-                comments = comment_topics(parsed.comment, settings.topic_hosts)
-                if comments and comments != {topic.external_id}:
+                refs = trackers.refs(parsed.comment)
+                if refs and refs != {ref}:
                     raise DomainError(
                         "TOPIC_MISMATCH", "The torrent comment disagrees with the indexer topic URL."
                     )
-                verify_announces(parsed, settings.announce_hosts, settings.auxiliary_hosts)
+                verify_announces(parsed, tracker)
                 candidates[parsed.hash] = Candidate(payload, parsed, "Prowlarr")
         if len(candidates) > 1:
             raise DomainError("AMBIGUOUS", "Prowlarr returned multiple distinct hashes for the same topic.")
@@ -374,14 +379,13 @@ class ProwlarrAPI:
             raise DomainError("NO_NEW_VERSION", "The source returned the active info hash.")
         return next(iter(candidates.values()))
 
-    def topic_info(self, topic, query, settings) -> TrackerTopic:
-        """Search the indexer for the exact topic ID; no torrent file is downloaded.
+    def topic_info(self, topic, query, tracker: TrackerSettings) -> TrackerTopic:
+        """Search the tracker's indexer for the exact topic ID; no torrent file is downloaded.
 
         A topic absent from the results was not found by this search, which is reported as such.
         """
-        if self.indexer < 1:
-            raise DomainError("INDEXER_REQUIRED", "Select the RuTracker indexer in Prowlarr settings.")
-        params = {"indexerIds": self.indexer, "type": "search", "query": query[:180], "limit": 100}
+        indexer = self.indexer_for(tracker)
+        params = {"indexerIds": indexer, "type": "search", "query": query[:180], "limit": 100}
         with self.client() as http:
             rows = decode_json(
                 read_response(http, "GET", self.base + "/api/v1/search", params=params, service="Prowlarr"),
@@ -391,9 +395,8 @@ class ProwlarrAPI:
             row
             for row in rows
             if isinstance(row, dict)
-            and row.get("indexerId") == self.indexer
-            and parse_topic(row.get("infoUrl") or row.get("commentUrl"), settings.topic_hosts)
-            == topic.external_id
+            and row.get("indexerId") == indexer
+            and tracker.parse(row.get("infoUrl") or row.get("commentUrl")) == topic.external_id
         ]
         if not matches:
             return TrackerTopic(exists=False)
@@ -410,58 +413,39 @@ class ProwlarrAPI:
         )
 
 
-class TorrentLink(HTMLParser):
-    def __init__(self, url, topic_id):
-        super().__init__()
-        self.url = url
-        self.topic_id = topic_id
-        self.links = set()
-
-    def handle_starttag(self, tag, attrs):
-        link = dict(attrs).get("href") if tag == "a" else None
-        if link:
-            parsed = urlsplit(urljoin(self.url, link))
-            if (
-                origin(parsed.geturl()) == origin(self.url)
-                and parsed.path == "/forum/dl.php"
-                and not parsed.username
-                and parse_qs(parsed.query).get("t") == [self.topic_id]
-            ):
-                self.links.add(parsed.geturl())
-
-
-def resolve_fallback(config, topic, current, settings):
+def resolve_fallback(tracker: TrackerSettings, trackers: Trackers, topic, current):
+    """Explicitly enabled direct download from the topic's own tracker with an authorized cookie."""
+    definition = tracker.definition
+    name = tracker.name
     try:
-        base = endpoint("https://" + config.host)
-        url = base + "/forum/viewtopic.php?t=" + topic.external_id
-        if not config.cookie_cipher or not parse_topic(url, settings.topic_hosts):
-            raise DomainError(
-                "FALLBACK_CONFIG", "Configure an authorized RuTracker cookie and approved host."
-            )
+        host = tracker.fallback_host or definition.canonical_host
+        url = definition.topic_url(topic.external_id, host)
+        endpoint("https://" + host)
+        if not tracker.cookie_cipher or tracker.parse(url) != topic.external_id:
+            raise DomainError("FALLBACK_CONFIG", f"Configure an authorized {name} cookie and approved host.")
         with httpx.Client(
-            timeout=20, trust_env=False, headers={"Cookie": decrypt(config.cookie_cipher).decode()}
+            timeout=20, trust_env=False, headers={"Cookie": decrypt(tracker.cookie_cipher).decode()}
         ) as http:
-            page = read_response(http, "GET", url, service="RuTracker")
-            parser = TorrentLink(url, topic.external_id)
-            parser.feed(page.decode("cp1251", "replace"))
-            if len(parser.links) != 1:
+            page = read_response(http, "GET", url, service=name)
+            links = definition.download_links(page, url, topic.external_id)
+            if len(links) != 1:
                 raise DomainError(
-                    "FALLBACK_UNAVAILABLE", "No authorized download link appeared on the RuTracker topic."
+                    "FALLBACK_UNAVAILABLE", f"No authorized download link appeared on the {name} topic."
                 )
             payload = read_response(
                 http,
                 "GET",
-                next(iter(parser.links)),
+                next(iter(links)),
                 limit=MAX_TORRENT,
-                service="RuTracker",
+                service=name,
                 headers={"Referer": url},
             )
         metadata = parse_torrent(payload)
-        if comment_topics(metadata.comment, settings.topic_hosts) != {topic.external_id}:
+        if trackers.refs(metadata.comment) != {tracker.ref(topic.external_id)}:
             raise DomainError("TOPIC_MISMATCH", "The direct download does not confirm the exact topic.")
-        verify_announces(metadata, settings.announce_hosts, settings.auxiliary_hosts)
+        verify_announces(metadata, tracker)
         if metadata.hash == current:
             raise DomainError("NO_NEW_VERSION", "The direct download returned the active info hash.")
-        return Candidate(payload, metadata, "RuTracker")
+        return Candidate(payload, metadata, name)
     except ValueError as error:
-        raise DomainError("FALLBACK_UNAVAILABLE", "RuTracker returned invalid topic metadata.") from error
+        raise DomainError("FALLBACK_UNAVAILABLE", f"{name} returned invalid topic metadata.") from error

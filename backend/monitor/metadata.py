@@ -4,14 +4,8 @@ import unicodedata
 from dataclasses import dataclass
 
 from .diagnostics import TRACKER_LOG_LIMIT, debug_enabled, debug_event, safe_text, tracker_url_details
-from .identity import (
-    DomainError,
-    allowed_announce_domains,
-    allowed_auxiliary_domains,
-    announce_host,
-    comment_topics,
-    tracker_role,
-)
+from .identity import DomainError, announce_host, tracker_role
+from .trackers import TrackerSettings, builtin_refs
 
 MAX_TORRENT = 20 * 1024 * 1024
 MAX_FILES = 10_000
@@ -170,7 +164,7 @@ def parse_torrent(payload):
                 "torrent.trackers",
                 info_hash=metadata.hash,
                 name=safe_text(name, 120),
-                comment_topics=sorted(comment_topics(comment)),
+                comment_topics=sorted(f"{ref.tracker}:{ref.external_id}" for ref in builtin_refs(comment)),
                 hosts=list(dict.fromkeys(map(announce_host, metadata.announces)))[:TRACKER_LOG_LIMIT],
                 tracker_count=len(metadata.announces),
                 trackers=[
@@ -185,12 +179,11 @@ def parse_torrent(payload):
         ) from error
 
 
-def verify_announces(
-    metadata: TorrentMetadata, configured: list[str], auxiliary: list[str] | tuple[str, ...] = ()
-) -> None:
-    """Require one authoritative tracker; every other URL must be authoritative or a permitted auxiliary."""
-    domains = allowed_announce_domains(configured)
-    extra = allowed_auxiliary_domains(auxiliary)
+def verify_announces(metadata: TorrentMetadata, tracker: TrackerSettings) -> None:
+    """Require one authoritative tracker of the topic's tracker; every other URL must be authoritative
+    or a permitted auxiliary of that same tracker."""
+    domains = list(tracker.announce_domains)
+    extra = list(tracker.auxiliary_domains)
     roles = [(announce_host(url), url) for url in metadata.announces]
     roles = [(host, tracker_role(host, domains, extra), url) for host, url in roles]
     rejected = next((item for item in roles if item[1] in {"rejected", "invalid"}), None)
@@ -199,6 +192,7 @@ def verify_announces(
         "torrent.tracker_validation",
         info_hash=metadata.hash,
         result="accepted" if accepted else "rejected",
+        tracker=tracker.key,
         allowed_domains=domains,
         auxiliary_domains=extra,
         trackers=[
@@ -221,9 +215,9 @@ def verify_announces(
         raise DomainError(
             "TRACKER_MISMATCH",
             f"The replacement contains an unapproved tracker {host}. "
-            "Add its domain to the allowed tracker lists in Settings if you trust it.",
+            f"Add its domain to the allowed {tracker.name} domains in Settings if you trust it.",
         )
     if not accepted:
         raise DomainError(
-            "TRACKER_MISMATCH", "The replacement has no tracker from the allowed RuTracker domains."
+            "TRACKER_MISMATCH", f"The replacement has no tracker from the allowed {tracker.name} domains."
         )

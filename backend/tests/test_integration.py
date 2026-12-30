@@ -11,15 +11,25 @@ from django.utils import timezone
 
 from monitor.engine import process
 from monitor.metadata import parse_torrent
-from monitor.models import Binding, Client, Delivery, Event, Fallback, Job, Policy, Prowlarr, Telegram, Topic
+from monitor.models import Binding, Client, Delivery, Event, Job, Policy, Prowlarr, Telegram, Topic, Tracker
 from monitor.security import encrypt
 from monitor.services import config, enqueue
 from monitor.sync import sync_client_states, sync_tracker_topics
 from monitor.tasks import dispatch
-from tests.fixtures import OTHER_TOPIC, TOPIC, TRACKER, FakeProwlarr, FakeQB, fixture, service
+from tests.fixtures import (
+    OTHER_TOPIC,
+    PORNOLAB_TOPIC,
+    PORNOLAB_TRACKER,
+    TOPIC,
+    TRACKER,
+    FakeProwlarr,
+    FakeQB,
+    fixture,
+    service,
+)
 
 
-class WorkflowTests(TestCase):
+class IntegrationCase(TestCase):
     def setUp(self):
         self.addCleanup(cache.clear)
         self.http = self.enterContext(ExitStack())
@@ -30,7 +40,10 @@ class WorkflowTests(TestCase):
         self.web.force_login(self.admin)
         self.web.get("/api/v1/auth/me")
         self.csrf = self.web.cookies["csrftoken"].value
-        self.topic = Topic.objects.create(external_id="6781234", url=TOPIC, title="Linux archive")
+        self.rutracker = Tracker.objects.create(key="rutracker", indexer_id=7)
+        self.topic = Topic.objects.create(
+            tracker=self.rutracker, external_id="6781234", url=TOPIC, title="Linux archive"
+        )
         self.prefs = config()
         self.prefs.confirmation_checks = 1
         self.prefs.policy = Policy.AUTO
@@ -40,15 +53,25 @@ class WorkflowTests(TestCase):
         self.source = FakeProwlarr()
         self.source.base = self.http.enter_context(service(self.source.respond)) + "/arr"
         Prowlarr.objects.create(
-            base_url=self.source.base, indexer_id=7, enabled=True, secret_cipher=encrypt("fake-prowlarr-key")
+            base_url=self.source.base, enabled=True, secret_cipher=encrypt("fake-prowlarr-key")
         )
 
-    def add_client(self, name, fake):
+    def add_client(self, name, fake, topic=None):
         url = self.http.enter_context(service(fake.respond)) + "/qbt"
         client = Client.objects.create(
             name=name, base_url=url, username=fake.username, password_cipher=encrypt(fake.password)
         )
-        return Binding.objects.create(topic=self.topic, client=client, active_hash=fake.old.hash)
+        return Binding.objects.create(topic=topic or self.topic, client=client, active_hash=fake.old.hash)
+
+    def add_pornolab(self, indexer_id=9, **options):
+        """A synthetic PornoLab topic with the same numeric ID as the RuTracker topic, on its own client."""
+        tracker = Tracker.objects.create(key="pornolab", indexer_id=indexer_id, **options)
+        topic = Topic.objects.create(
+            tracker=tracker, external_id="6781234", url=PORNOLAB_TOPIC, title="Synthetic archive"
+        )
+        fake = FakeQB(existing={"comment": PORNOLAB_TOPIC, "announce": PORNOLAB_TRACKER})
+        fake.tracker_url = PORNOLAB_TRACKER
+        return fake, self.add_client("Lab NAS", fake, topic)
 
     def post(self, url, body=None):
         return self.web.post(
@@ -63,12 +86,17 @@ class WorkflowTests(TestCase):
             "/api/v1/" + url, body, content_type="application/json", HTTP_X_CSRFTOKEN=self.csrf
         )
 
+    def delete(self, url):
+        return self.web.delete("/api/v1/" + url, HTTP_X_CSRFTOKEN=self.csrf)
+
     def execute_job(self, binding=None, kind="check"):
         job = enqueue(binding or self.nas_binding, kind)
         process(job.pk)
         job.refresh_from_db()
         return job
 
+
+class WorkflowTests(IntegrationCase):
     def test_update_only_matching_client_and_retire_without_files(self):
         seedbox = FakeQB(version=4, path="/data/archive", category="seed", tags="replica", status="working")
         other = self.add_client("Seedbox", seedbox)
@@ -196,8 +224,9 @@ class WorkflowTests(TestCase):
         self.assertFalse(self.nas.mutations)
 
     def test_tracker_debug_output_and_revoked_domain(self):
-        response = self.patch("settings", {"announce_hosts": ["TRACKER.EXAMPLE"], "policy": "manual"})
+        response = self.patch("trackers/rutracker", {"announce_hosts": ["TRACKER.EXAMPLE"]})
         self.assertEqual(response.json()["allowed_announce_domains"], ["t-ru.org", "tracker.example"])
+        self.patch("settings", {"policy": "manual"})
         self.nas.extra_trackers = [
             {
                 "url": "http://BT2.T-RU.ORG.:80/private-path/ann?key=private-query",
@@ -279,7 +308,7 @@ class WorkflowTests(TestCase):
         for secret in ("private-", self.nas.password, "fake-session", "fake-prowlarr-key"):
             self.assertNotIn(secret, "\n".join(logs.output))
 
-        self.patch("settings", {"announce_hosts": []})
+        self.patch("trackers/rutracker", {"announce_hosts": []})
         self.assertEqual(self.post(f"jobs/{job.pk}/approve").status_code, 202)
         with self.assertLogs("torrentwatcher", "INFO") as logs:
             process(job.pk)
@@ -525,8 +554,8 @@ class WorkflowTests(TestCase):
         self.nas_binding.delete()
         client = Client.objects.get(name="Main NAS")
         self.assertEqual(
-            self.post("imports/preview", {"client": str(client.pk)}).json()["items"][0]["topic_ids"],
-            ["6781234"],
+            self.post("imports/preview", {"client": str(client.pk)}).json()["items"][0]["topics"],
+            [{"tracker": "rutracker", "tracker_name": "RuTracker", "external_id": "6781234"}],
         )
         stopped = self.nas.add_existing(fixture(changes={b"private": 1}), state="stoppedUP")
         listing = self.post("imports/preview", {"client": str(client.pk)}).json()
@@ -612,9 +641,20 @@ class WorkflowTests(TestCase):
         self.assertEqual(response.json()["code"], "INVALID_STATE")
 
     def test_policy_and_permissions(self):
-        settings = self.patch("settings", {"topic_hosts": ["rutracker.net"], "check_minutes": 20})
-        self.assertEqual(settings.status_code, 200)
-        self.assertEqual(settings.json()["topic_hosts"], ["rutracker.net"])
+        Binding.objects.update(next_check=timezone.now() + timedelta(days=1))
+        lab, lab_binding = self.add_pornolab()
+        lab_binding.next_check = timezone.now() + timedelta(days=1)
+        lab_binding.save()
+        tracker = self.patch("trackers/rutracker", {"topic_hosts": ["mirror.example"]})
+        self.assertEqual(tracker.status_code, 200)
+        self.assertEqual(tracker.json()["topic_hosts"], ["mirror.example"])
+        self.assertIn("mirror.example", tracker.json()["allowed_topic_hosts"])
+        # A domain change re-checks only that tracker's bindings.
+        self.nas_binding.refresh_from_db()
+        lab_binding.refresh_from_db()
+        self.assertLessEqual(self.nas_binding.next_check, timezone.now())
+        self.assertGreater(lab_binding.next_check, timezone.now())
+        self.assertEqual(self.patch("settings", {"check_minutes": 20}).status_code, 200)
         outsider = get_user_model().objects.create_user("viewer")
         self.web.force_login(outsider)
         self.web.get("/api/v1/auth/me")
@@ -622,6 +662,8 @@ class WorkflowTests(TestCase):
         self.assertEqual(self.web.get("/api/v1/logs").status_code, 200)
         self.assertEqual(self.post("checks").status_code, 403)
         self.assertEqual(self.web.get("/api/v1/sources/prowlarr").status_code, 403)
+        self.assertEqual(self.web.get("/api/v1/trackers").status_code, 200)
+        self.assertEqual(self.patch("trackers/rutracker", {"indexer_id": 1}).status_code, 403)
         self.web.force_login(self.admin)
         self.assertEqual(self.web.post("/api/v1/checks").status_code, 403)
         self.assertTrue(Event.objects.filter(actor="admin").exists())
@@ -667,10 +709,16 @@ class WorkflowTests(TestCase):
             self.nas.mutations[-1], ("delete", {"hashes": [job.target_hash], "deleteFiles": ["false"]})
         )
 
-    def test_unsafe_fallback_credentials_rejected_by_api(self):
-        Fallback.objects.create()
-        result = self.patch("sources/rutracker", {"host": "rutracker.org/../../", "cookie": "session=secret"})
-        self.assertEqual(result.status_code, 400)
+    def test_tracker_fallback_host_must_be_approved(self):
+        for host in ("rutracker.org/../../", "evil.example"):
+            with self.subTest(host=host):
+                result = self.patch("trackers/rutracker", {"fallback_host": host, "cookie": "session=secret"})
+                self.assertEqual(result.status_code, 400)
+        self.rutracker.refresh_from_db()
+        self.assertEqual(bytes(self.rutracker.cookie_cipher), b"")
+        result = self.patch("trackers/rutracker", {"fallback_host": "RuTracker.net"})
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json()["fallback_host"], "rutracker.net")
 
     def test_manual_clicks_do_not_bypass_confirmation_interval(self):
         self.prefs.confirmation_checks = 2
@@ -745,7 +793,10 @@ class WorkflowTests(TestCase):
 
     def test_tracker_sync_uses_prowlarr_search_without_downloads(self):
         missing = Topic.objects.create(
-            external_id="999", url=TOPIC.replace("6781234", "999"), title="Removed topic"
+            tracker=self.rutracker,
+            external_id="999",
+            url=TOPIC.replace("6781234", "999"),
+            title="Removed topic",
         )
         self.assertEqual(sync_tracker_topics(), 2)
         self.topic.refresh_from_db()
@@ -779,3 +830,199 @@ class WorkflowTests(TestCase):
         job.refresh_from_db()
         self.assertEqual(job.state, "succeeded")
         self.assertEqual([action for action, _ in self.nas.mutations], ["add", "recheck", "start"])
+
+
+class TrackerTests(IntegrationCase):
+    """Tracker modules: configuration API, identity per tracker, per-tracker indexer and fallback."""
+
+    def record_requests(self):
+        """Wrap adapters.read_response: local fakes pass through, tracker hosts are answered here."""
+        from monitor import adapters
+
+        real = adapters.read_response
+        calls = []
+        pages = {}
+
+        def fake(client, method, url, *args, **kwargs):
+            calls.append((url, client.headers.get("Cookie")))
+            if url in pages:
+                return pages[url]
+            if url.startswith("http://127.0.0.1"):
+                return real(client, method, url, *args, **kwargs)
+            raise AssertionError("Unexpected external request " + url)
+
+        self.enterContext(patch("monitor.adapters.read_response", side_effect=fake))
+        return calls, pages
+
+    def test_tracker_crud_and_secret_masking(self):
+        created = self.post("trackers", {"key": "pornolab", "cookie": "session=secret", "indexer_id": 9})
+        self.assertEqual(created.status_code, 201, created.content)
+        self.assertTrue(created.json()["has_cookie"])
+        self.assertEqual(created.json()["name"], "PornoLab")
+        self.assertEqual(created.json()["allowed_announce_domains"], ["pornolab.net"])
+        listing = self.web.get("/api/v1/trackers")
+        detail = self.web.get("/api/v1/trackers/pornolab")
+        for body in (created.content, listing.content, detail.content):
+            self.assertNotIn(b"secret", body)
+        self.assertEqual([item["key"] for item in listing.json()["results"]], ["pornolab", "rutracker"])
+        self.assertFalse(Event.objects.filter(message__contains="secret").exists())
+        self.assertTrue(Event.objects.filter(message="Added tracker PornoLab.").exists())
+        duplicate = self.post("trackers", {"key": "pornolab"})
+        self.assertEqual((duplicate.status_code, duplicate.json()["code"]), (409, "DUPLICATE"))
+        self.assertEqual(self.post("trackers", {"key": "unknown"}).status_code, 400)
+        changed = self.patch("trackers/rutracker", {"key": "pornolab"})
+        self.assertEqual(changed.status_code, 400)
+        self.assertIn("cannot be changed", json.dumps(changed.json()))
+        cleared = self.patch("trackers/pornolab", {"clear_cookie": True})
+        self.assertFalse(cleared.json()["has_cookie"])
+        kinds = self.web.get("/api/v1/tracker-kinds").json()["items"]
+        self.assertEqual(
+            {item["key"]: item["configured"] for item in kinds}, {"rutracker": True, "pornolab": True}
+        )
+
+    def test_tracker_delete_blocked_with_topics(self):
+        blocked = self.delete("trackers/rutracker")
+        self.assertEqual((blocked.status_code, blocked.json()["code"]), (409, "TRACKER_IN_USE"))
+        self.topic.delete()
+        self.assertEqual(self.delete("trackers/rutracker").status_code, 204)
+        self.assertFalse(Tracker.objects.exists())
+
+    def test_tracker_domain_overlap_rejected(self):
+        self.assertEqual(self.post("trackers", {"key": "pornolab"}).status_code, 201)
+        for field, value in (
+            ("announce_hosts", "t-ru.org"),
+            ("announce_hosts", "bt.t-ru.org"),
+            ("topic_hosts", "rutracker.net"),
+        ):
+            with self.subTest(field=field, value=value):
+                result = self.patch("trackers/pornolab", {field: [value]})
+                self.assertEqual(result.status_code, 400)
+                self.assertIn("already belongs to RuTracker", json.dumps(result.json()))
+        self.assertEqual(
+            self.patch("trackers/pornolab", {"auxiliary_hosts": ["retracker.local"]}).status_code, 200
+        )
+
+    def test_topic_same_id_on_two_trackers(self):
+        unadded = self.post("releases", {"url": PORNOLAB_TOPIC, "title": "Lab"})
+        self.assertEqual(unadded.status_code, 400)
+        Tracker.objects.create(key="pornolab")
+        lab = self.post("releases", {"url": PORNOLAB_TOPIC, "title": "Lab"})
+        self.assertEqual(lab.status_code, 201, lab.content)
+        self.assertEqual((lab.json()["tracker"], lab.json()["tracker_name"]), ("pornolab", "PornoLab"))
+        self.assertEqual(lab.json()["external_id"], "6781234")
+        self.assertEqual(lab.json()["url"], PORNOLAB_TOPIC)
+        self.assertTrue(Event.objects.filter(message="Added PornoLab topic #6781234.").exists())
+        for url in (PORNOLAB_TOPIC, TOPIC):
+            with self.subTest(url=url):
+                repeat = self.post("releases", {"url": url})
+                self.assertEqual((repeat.status_code, repeat.json()["code"]), (409, "DUPLICATE"))
+        self.topic.delete()
+        ru = self.post("releases", {"url": TOPIC.replace("rutracker.org", "rutracker.net")})
+        self.assertEqual(ru.status_code, 201)
+        self.assertEqual((ru.json()["tracker"], ru.json()["url"]), ("rutracker", TOPIC))
+        self.assertEqual(Topic.objects.filter(external_id="6781234").count(), 2)
+        found = self.web.get("/api/v1/releases?q=pornolab").json()["results"]
+        self.assertEqual([item["tracker"] for item in found], ["pornolab"])
+
+    def test_import_preview_reports_tracker_refs(self):
+        Tracker.objects.create(key="pornolab")
+        self.topic.delete()
+        client = Client.objects.get(name="Main NAS")
+        both = self.nas.add_existing(fixture(comment=TOPIC + " " + PORNOLAB_TOPIC, changes={b"x": 1}))
+        items = {
+            item["hash"]: item
+            for item in self.post("imports/preview", {"client": str(client.pk)}).json()["items"]
+        }
+        self.assertEqual(
+            items[self.nas.old.hash]["topics"],
+            [{"tracker": "rutracker", "tracker_name": "RuTracker", "external_id": "6781234"}],
+        )
+        self.assertEqual(
+            {(ref["tracker"], ref["external_id"]) for ref in items[both.hash]["topics"]},
+            {("rutracker", "6781234"), ("pornolab", "6781234")},
+        )
+        self.assertTrue(items[both.hash]["ambiguous"])
+        rejected = self.post("imports/commit", {"client": str(client.pk), "hashes": [both.hash]})
+        self.assertEqual(rejected.status_code, 400)
+        self.assertIn("added tracker", json.dumps(rejected.json()))
+        payload = {"client": str(client.pk), "hashes": [self.nas.old.hash]}
+        self.assertEqual(self.post("imports/commit", payload).json()["imported"], 1)
+        topic = Topic.objects.get()
+        self.assertEqual((topic.tracker_id, topic.external_id, topic.url), ("rutracker", "6781234", TOPIC))
+
+    def test_pornolab_replacement_uses_its_indexer(self):
+        lab, binding = self.add_pornolab(indexer_id=9)
+        self.source.indexer = 9
+        self.source.rows = [
+            (PORNOLAB_TOPIC, fixture(new=True, comment=PORNOLAB_TOPIC, announce=PORNOLAB_TRACKER))
+        ]
+        job = self.execute_job(binding)
+        self.assertEqual(job.state, "succeeded", job.detail)
+        self.assertEqual(job.detail["source"], "Prowlarr")
+        self.assertEqual(self.source.searched, ["9"])
+        self.assertEqual([action for action, _ in lab.mutations], ["stop", "add", "recheck", "start"])
+        self.assertEqual(self.nas.mutations, [])
+        binding.refresh_from_db()
+        self.assertEqual(binding.active_hash, job.target_hash)
+        # A RuTracker-announce file offered for the PornoLab topic is not accepted.
+        self.source.rows = [(PORNOLAB_TOPIC, fixture(files=[(b"other.iso", 16384)], comment=PORNOLAB_TOPIC))]
+        lab.status = "unregistered"
+        failed = self.execute_job(binding)
+        self.assertEqual(failed.detail["error_code"], "TRACKER_MISMATCH")
+
+    def test_indexer_not_selected_reports_tracker(self):
+        calls, _ = self.record_requests()
+        lab, binding = self.add_pornolab(
+            indexer_id=0, fallback_enabled=True, cookie_cipher=encrypt("session=lab-cookie")
+        )
+        job = self.execute_job(binding)
+        self.assertEqual((job.state, job.detail["error_code"]), ("failed", "INDEXER_REQUIRED"))
+        self.assertIn("PornoLab", Event.objects.get(job=job, code="INDEXER_REQUIRED").message)
+        self.assertEqual(lab.mutations, [])
+        self.assertFalse(any("pornolab.net" in url or cookie for url, cookie in calls))
+
+    def test_fallback_per_tracker(self):
+        calls, pages = self.record_requests()
+        self.rutracker.fallback_enabled = True
+        self.rutracker.cookie_cipher = encrypt("session=ru-cookie")
+        self.rutracker.save()
+        self.source.rows = []
+        topic_url = "https://rutracker.org/forum/viewtopic.php?t=6781234"
+        pages[topic_url] = b'<a href="dl.php?t=6781234">download</a>'
+        pages["https://rutracker.org/forum/dl.php?t=6781234"] = fixture(new=True)
+        job = self.execute_job()
+        self.assertEqual(job.state, "succeeded", job.detail)
+        self.assertEqual(job.detail["source"], "RuTracker")
+        self.assertIn((topic_url, "session=ru-cookie"), calls)
+        self.assertFalse(Event.objects.filter(message__contains="ru-cookie").exists())
+
+        calls.clear()
+        lab, binding = self.add_pornolab(indexer_id=9)
+        self.source.indexer = 9
+        failed = self.execute_job(binding)
+        self.assertEqual(failed.detail["error_code"], "SOURCE_UNRESOLVED")
+        self.assertFalse(any("pornolab.net" in url for url, _ in calls))
+        self.assertEqual(lab.mutations, [])
+
+    def test_tracker_test_endpoint_topic_must_match(self):
+        Tracker.objects.create(key="pornolab", fallback_enabled=True, cookie_cipher=encrypt("session=x"))
+        result = self.post("trackers/pornolab/test", {"topic": str(self.topic.pk)})
+        self.assertEqual(result.status_code, 400)
+        self.assertIn("topic of this tracker", json.dumps(result.json()))
+
+    def test_settings_no_longer_exposes_hosts(self):
+        settings = self.web.get("/api/v1/settings").json()
+        for field in ("announce_hosts", "topic_hosts", "auxiliary_hosts", "allowed_announce_domains"):
+            self.assertNotIn(field, settings)
+        self.assertEqual(self.web.get("/api/v1/sources/rutracker").status_code, 404)
+        self.assertNotIn("indexer_id", self.web.get("/api/v1/sources/prowlarr").json())
+
+    def test_prowlarr_indexers_include_definition(self):
+        items = self.web.get("/api/v1/sources/prowlarr/indexers").json()["items"]
+        self.assertEqual((items[0]["id"], items[0]["definition"]), (7, "rutracker"))
+
+    def test_missing_tracker_row_fails_before_mutation(self):
+        with patch("monitor.services.REGISTRY", {}):
+            job = self.execute_job()
+        self.assertEqual(job.detail["error_code"], "TRACKER_NOT_CONFIGURED")
+        self.assertEqual(self.nas.mutations, [])

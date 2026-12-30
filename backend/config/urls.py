@@ -8,6 +8,7 @@ router = SimpleRouter(trailing_slash=False)
 router.register("clients", api.ClientView, basename="client")
 router.register("releases", api.TopicsView, basename="release")
 router.register("bindings", api.BindingsView, basename="binding")
+router.register("trackers", api.TrackersView, basename="tracker")
 router.register("jobs", api.JobsView, basename="job")
 router.register("updates", api.JobsView, basename="update")
 
@@ -24,13 +25,13 @@ urls = [
     path("jobs/<uuid:job_id>/<str:action>", api.job_action),
     path("updates/<uuid:job_id>/<str:action>", api.job_action),
     path("checks", api.check_all),
+    path("tracker-kinds", api.tracker_kinds),
+    path("trackers/<str:key>/test", api.test_tracker),
     path("imports/preview", api.import_preview),
     path("imports/commit", api.import_commit),
     path("sources/prowlarr/indexers", api.indexers),
     path("sources/prowlarr/test", api.test_prowlarr),
     path("sources/prowlarr", api.SetupView.as_view(serializer_class=serializers.ProwlarrSerializer)),
-    path("sources/rutracker/test", api.test_fallback),
-    path("sources/rutracker", api.SetupView.as_view(serializer_class=serializers.FallbackSerializer)),
     path("settings", api.SetupView.as_view(serializer_class=serializers.SettingsSerializer)),
     path("notifications/telegram", api.SetupView.as_view(serializer_class=serializers.TelegramSerializer)),
     path("notifications/telegram/test", api.test_telegram),

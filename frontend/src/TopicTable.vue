@@ -99,8 +99,8 @@ defineExpose({load});
         <tr v-for="topic in listing?.results" :key="topic.id">
           <td><button type="button" class="torrent-name" @click="emit('open', topic)">
             <span class="glyph torrent-icon box"><Icon name="box"/></span>
-            <span><strong>{{ topic.title || 'RuTracker #' + topic.external_id }}</strong>
-              <small>#{{ topic.external_id }}<template v-if="topicSize(topic)"> <span class="middot">·</span> {{ topicSize(topic) }}</template></small></span>
+            <span><strong>{{ topic.title || topic.tracker_name + ' #' + topic.external_id }}</strong>
+              <small>{{ topic.tracker_name }} #{{ topic.external_id }}<template v-if="topicSize(topic)"> <span class="middot">·</span> {{ topicSize(topic) }}</template></small></span>
           </button></td>
           <td>
             <ul v-if="topic.bindings.length" class="client-states">

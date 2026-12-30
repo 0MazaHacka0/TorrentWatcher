@@ -9,7 +9,7 @@ from .adapters import QBittorrent
 from .diagnostics import debug_event
 from .identity import QB_STATES, DomainError
 from .models import Binding, Topic
-from .services import OPEN, client_offline, client_online, config, event, safe_snapshot
+from .services import OPEN, client_offline, client_online, config, event, safe_snapshot, trackers
 
 SYNC_KEY = "client-state-sync"
 TRACKER_KEY = "tracker-topic-sync"
@@ -98,7 +98,7 @@ def sync_tracker_topics() -> int:
     prowlarr = Prowlarr.objects.filter(pk=1, enabled=True).first()
     if not prowlarr:
         return 0
-    settings = config()
+    configured = trackers()
     topics = Topic.objects.filter(enabled=True).order_by(F("tracker_checked_at").asc(nulls_first=True))
     updated = 0
     try:
@@ -112,10 +112,25 @@ def sync_tracker_topics() -> int:
         if not query:
             continue
         try:
-            # Network call outside any transaction or global lock.
-            item = source.topic_info(topic, query, settings)
+            tracker = configured.get(topic.tracker_id)
         except DomainError as error:
-            debug_event("tracker.sync_failed", topic=topic.external_id, code=error.code)
+            debug_event(
+                "tracker.sync_skipped", topic=topic.external_id, tracker=topic.tracker_id, reason=error.code
+            )
+            continue
+        if tracker.indexer_id < 1:
+            debug_event(
+                "tracker.sync_skipped",
+                topic=topic.external_id,
+                tracker=tracker.key,
+                reason="indexer_not_selected",
+            )
+            continue
+        try:
+            # Network call outside any transaction or global lock.
+            item = source.topic_info(topic, query, tracker)
+        except DomainError as error:
+            debug_event("tracker.sync_failed", topic=topic.external_id, tracker=tracker.key, code=error.code)
             if error.code in {"NETWORK_ERROR", "AUTH_ERROR", "RATE_LIMIT"}:
                 break
             continue

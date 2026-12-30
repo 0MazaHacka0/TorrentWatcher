@@ -12,7 +12,7 @@ const session = useSession();
 const route = useRoute();
 const sections = computed(() => [
   {title: tx('Workspace','Работа'), items: [['overview','/'], ['torrents','/torrents'], ['updates','/updates']]},
-  ...(session.admin ? [{title: tx('Integrations','Интеграции'), items: [['clients','/clients'], ['indexers','/indexers'], ['notifications','/notifications']]}] : []),
+  ...(session.admin ? [{title: tx('Integrations','Интеграции'), items: [['clients','/clients'], ['indexers','/indexers'], ['trackers','/trackers'], ['notifications','/notifications']]}] : []),
   {title: tx('System','Система'), items: [['activity','/activity'], ['settings','/settings']]},
 ]);
 const roles: Record<string, [string, string]> = {admin: ['Administrator','Администратор'], operator: ['Operator','Оператор'], viewer: ['Viewer','Наблюдатель']};
@@ -97,7 +97,7 @@ async function logout() { try { await session.logout(); } catch (e) { error.valu
   </template>
   <Modal v-if="help" :title="tx('How TorrentWatcher works','Как работает TorrentWatcher')" @close="help = false">
     <div class="dialog-body help-copy">
-      <p>{{ tx('TorrentWatcher matches each torrent to its RuTracker topic by the URL in the torrent comment and checks the tracker on every assigned qBittorrent client independently.', 'TorrentWatcher находит тему RuTracker по ссылке в комментарии торрента и проверяет трекер отдельно на каждом назначенном клиенте qBittorrent.') }}</p>
+      <p>{{ tx('TorrentWatcher matches each torrent to its tracker topic by the URL in the torrent comment and checks the tracker on every assigned qBittorrent client independently.', 'TorrentWatcher находит тему трекера по ссылке в комментарии торрента и проверяет трекер отдельно на каждом назначенном клиенте qBittorrent.') }}</p>
       <p>{{ tx('Only an explicit Not Registered answer from an allowed tracker domain starts a replacement. Timeouts, authentication errors and offline clients only produce warnings.', 'Замену запускает только явный ответ Not Registered от разрешённого домена трекера. Таймауты, ошибки авторизации и недоступный клиент дают только предупреждения.') }}</p>
       <p>{{ tx('A replacement is found through Prowlarr for the exact topic, added stopped with the same path, category and tags, hash-checked and only then started.', 'Замена ищется через Prowlarr по точной теме, добавляется на паузе с тем же путём, категорией и метками, проходит хеш-проверку и только потом запускается.') }}</p>
       <p><strong>{{ tx('Downloaded files are never deleted.', 'Скачанные файлы никогда не удаляются.') }}</strong> {{ tx('The previous torrent is kept stopped or, if you choose, only its entry is removed.', 'Старая раздача остаётся на паузе или, если выбрано, удаляется только её запись.') }}</p>

@@ -7,7 +7,7 @@ import Icon from './Icon.vue';
 import TopicTable from './TopicTable.vue';
 import UpdatePanel from './UpdatePanel.vue';
 import {api} from './api';
-import type {Binding, Client, Job, Page, Policy, Preview, Topic} from './api';
+import type {Binding, Client, Job, Page, Policy, Preview, Topic, TrackerKind} from './api';
 import {announce, bindingStatus, date, label, percent, problem, size, speed, time, torrentState, trackerState, tx, useSession} from './state';
 
 const session = useSession();
@@ -33,6 +33,8 @@ const showStopped = ref(false);
 const importSearch = ref('');
 const loading = ref(false);
 const checked = ref<string[]>([]);
+const kinds = ref<TrackerKind[]>([]);
+const urlExample = computed(() => kinds.value.find(kind => kind.configured)?.url_example ?? '');
 const available = computed(() => clients.value.filter(client => !current.value?.bindings.some(item => item.client === client.id)));
 
 function load() { refreshKey.value += 1; }
@@ -54,7 +56,10 @@ async function loadClients() {
   clients.value = items;
 }
 onMounted(async () => {
-  if (session.canWrite) { try { await loadClients(); } catch (e) { error.value = problem(e); } }
+  if (session.canWrite) {
+    try { [, kinds.value] = await Promise.all([loadClients(), api<{items: TrackerKind[]}>('tracker-kinds').then(result => result.items)]); }
+    catch (e) { error.value = problem(e); }
+  }
   if (typeof route.query.open === 'string') {
     try { details(await api<Topic>('releases/' + route.query.open)); } catch (e) { error.value = problem(e); }
   } else if (route.query.add && session.canWrite) editTopic();
@@ -184,7 +189,7 @@ function commitImport() {
 
 <template>
   <div class="page-heading">
-    <div><h1>{{ tx('Torrents','Торренты') }}</h1><p>{{ tx('Monitor RuTracker topics and configure their qBittorrent assignments.', 'Отслеживайте темы RuTracker и настраивайте их назначения в qBittorrent.') }}</p></div>
+    <div><h1>{{ tx('Torrents','Торренты') }}</h1><p>{{ tx('Monitor tracker topics and configure their qBittorrent assignments.', 'Отслеживайте темы трекеров и настраивайте их назначения в qBittorrent.') }}</p></div>
     <div v-if="session.canWrite" class="heading-actions">
       <button class="button" :disabled="!clients.length" @click="openImport"><Icon name="download"/>{{ tx('Import from client','Импорт из клиента') }}</button>
       <button class="button primary" @click="editTopic()"><Icon name="plus"/>{{ tx('Add topic','Добавить тему') }}</button>
@@ -196,9 +201,9 @@ function commitImport() {
     <UpdatePanel/>
   </div>
 
-  <Modal v-if="modal === 'topic'" :title="editing ? tx('Edit topic','Изменить тему') : tx('Add RuTracker topic','Добавить тему RuTracker')" @close="open(null)">
+  <Modal v-if="modal === 'topic'" :title="editing ? tx('Edit topic','Изменить тему') : tx('Add topic','Добавить тему')" @close="open(null)">
     <form class="dialog-body" @submit.prevent="saveTopic">
-      <label class="field"><span>URL RuTracker</span><input v-model="topicDraft.url" type="url" required :readonly="editing" placeholder="https://rutracker.org/forum/viewtopic.php?t=1234567"></label>
+      <label class="field"><span>{{ tx('Topic URL','URL темы') }}</span><input v-model="topicDraft.url" type="url" required :readonly="editing" :placeholder="urlExample"></label>
       <label class="field"><span>{{ tx('Title for search','Название для поиска') }}</span><input v-model="topicDraft.title" maxlength="300"></label>
       <label class="field"><span>{{ tx('Policy','Политика') }}</span><select v-model="topicDraft.policy"><option v-for="value in policies" :key="value" :value="value">{{ value ? label(value) : tx('Inherit','Наследовать') }}</option></select></label>
       <div class="form-grid">
@@ -213,7 +218,7 @@ function commitImport() {
       <div class="form-actions"><button class="button secondary" type="button" @click="editing ? open('detail') : open(null)">{{ tx('Cancel','Отмена') }}</button><button class="button primary" :disabled="busy">{{ tx('Save topic','Сохранить тему') }}</button></div>
     </form>
   </Modal>
-  <Modal v-if="modal === 'detail' && current" wide :title="current.title || 'RuTracker #' + current.external_id" @close="open(null)">
+  <Modal v-if="modal === 'detail' && current" wide :title="current.title || current.tracker_name + ' #' + current.external_id" @close="open(null)">
     <div class="dialog-body">
       <div class="topic-address"><Icon name="link"/><a :href="current.url" target="_blank" rel="noopener noreferrer"><code>{{ current.url }}</code></a></div>
       <div v-if="session.canWrite" class="heading-actions">
@@ -302,8 +307,8 @@ function commitImport() {
         <legend>{{ tx('Torrents on client','Торренты на клиенте') }} · {{ preview.total }}</legend>
         <p v-if="!preview.items.length">{{ importSearch.trim() ? tx('Nothing matches the search.','Ничего не найдено.') : tx('No torrents to show.','Нет торрентов для показа.') }}</p>
         <label v-for="item in preview.items" :key="item.hash">
-          <input v-model="checked" :value="item.hash" type="checkbox" :disabled="item.topic_ids.length !== 1">
-          <span>{{ item.name }}</span><small>{{ item.topic_ids.map(id => '#' + id).join(', ') || tx('No topic URL','Ссылка не найдена') }}</small>
+          <input v-model="checked" :value="item.hash" type="checkbox" :disabled="item.topics.length !== 1">
+          <span>{{ item.name }}</span><small>{{ item.topics.map(ref => ref.tracker_name + ' #' + ref.external_id).join(', ') || tx('No topic URL','Ссылка не найдена') }}</small>
         </label>
       </fieldset>
       <div v-if="preview" class="form-actions">

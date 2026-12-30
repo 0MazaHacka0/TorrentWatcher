@@ -36,9 +36,6 @@ class GlobalConfig(models.Model):
     confirmation_checks = models.PositiveSmallIntegerField(default=2)
     timezone = models.CharField(max_length=80, default="UTC")
     log_retention_days = models.PositiveIntegerField(default=30)
-    topic_hosts = models.JSONField(default=list, blank=True)
-    announce_hosts = models.JSONField(default=list, blank=True)
-    auxiliary_hosts = models.JSONField(default=list, blank=True)
 
 
 class Client(UUIDModel):
@@ -60,21 +57,32 @@ class Prowlarr(models.Model):
     id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
     base_url = models.URLField(max_length=500, blank=True)
     secret_cipher = models.BinaryField(default=bytes, blank=True)
-    indexer_id = models.PositiveIntegerField(default=0)
     timeout = models.PositiveSmallIntegerField(default=30)
     tls_verify = models.BooleanField(default=True)
     enabled = models.BooleanField(default=False)
 
 
-class Fallback(models.Model):
-    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
-    host = models.CharField(max_length=253, default="rutracker.org")
+class Tracker(models.Model):
+    """Operator configuration of one code-defined tracker module (monitor.trackers.REGISTRY)."""
+
+    key = models.CharField(primary_key=True, max_length=32)
+    indexer_id = models.PositiveIntegerField(default=0)  # Prowlarr indexer; 0 = not selected
+    fallback_enabled = models.BooleanField(default=False)
+    fallback_host = models.CharField(max_length=253, blank=True)  # "" = definition.canonical_host
     cookie_cipher = models.BinaryField(default=bytes, blank=True)
-    enabled = models.BooleanField(default=False)
+    # Additional domains on top of the built-in definition lists, at most 10 each.
+    topic_hosts = models.JSONField(default=list, blank=True)
+    announce_hosts = models.JSONField(default=list, blank=True)
+    auxiliary_hosts = models.JSONField(default=list, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
 
 
 class Topic(UUIDModel):
-    external_id = models.CharField(max_length=32, unique=True)
+    # Stable identity is (tracker, external_id).
+    tracker = models.ForeignKey(
+        Tracker, on_delete=models.PROTECT, related_name="topics", db_column="tracker_key"
+    )
+    external_id = models.CharField(max_length=32)
     url = models.URLField(max_length=300)
     title = models.CharField(max_length=300, blank=True)
     enabled = models.BooleanField(default=True)
@@ -86,6 +94,11 @@ class Topic(UUIDModel):
     tracker_hash = models.CharField(max_length=64, blank=True)
     tracker_registered_at = models.DateTimeField(null=True, blank=True)
     tracker_checked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["tracker", "external_id"], name="unique_tracker_topic")
+        ]
 
 
 class Binding(UUIDModel):

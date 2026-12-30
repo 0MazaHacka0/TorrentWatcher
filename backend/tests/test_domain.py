@@ -1,36 +1,115 @@
 from django.test import SimpleTestCase
 
 from monitor.engine import layout_diff, path_key
-from monitor.identity import DomainError, classify_trackers, comment_topics, parse_topic
+from monitor.identity import DomainError, classify_trackers
 from monitor.metadata import parse_torrent, verify_announces
-from tests.fixtures import OTHER_TOPIC, TOPIC, TRACKER, fixture
+from monitor.trackers import TopicRef, Trackers, TrackerSettings
+from monitor.trackers.pornolab import PORNOLAB
+from monitor.trackers.rutracker import RUTRACKER
+from tests.fixtures import OTHER_TOPIC, PORNOLAB_TOPIC, PORNOLAB_TRACKER, TOPIC, TRACKER, fixture
+
+RU = TrackerSettings.build(RUTRACKER)
+PL = TrackerSettings.build(PORNOLAB)
+
+
+def ru(announce=(), auxiliary=()):
+    return TrackerSettings.build(RUTRACKER, announce_hosts=announce, auxiliary_hosts=auxiliary)
+
+
+def classify(items, tracker=RU):
+    return classify_trackers(items, tracker.announce_domains, tracker.definition.unregistered_messages)
 
 
 class DomainTests(SimpleTestCase):
-    def test_exact_topic(self):
-        self.assertEqual(parse_topic(TOPIC + "&x=y#fragment"), "6781234")
-        self.assertEqual(parse_topic(OTHER_TOPIC), "67812349")
-        self.assertIsNone(parse_topic(TOPIC.replace("rutracker.org", "rutracker.org.example")))
-        self.assertIsNone(parse_topic(TOPIC + "&t=1"))
-        self.assertEqual(comment_topics(f"Topic ({TOPIC})."), {"6781234"})
-        self.assertEqual(comment_topics(TOPIC + " " + OTHER_TOPIC), {"6781234", "67812349"})
+    def test_rutracker_topic_parse_exact(self):
+        parse = RU.parse
+        self.assertEqual(parse(TOPIC + "&x=y#fragment"), "6781234")
+        self.assertEqual(parse(OTHER_TOPIC), "67812349")
+        self.assertEqual(parse("https://rutracker.org/forum/viewtopic.php?t=123&foo=1"), "123")
+        self.assertEqual(parse("https://rutracker.org/forum/viewtopic.php?t=000123"), "123")
+        for mirror in ("www.rutracker.org", "rutracker.net", "rutracker.nl"):
+            self.assertEqual(parse(TOPIC.replace("rutracker.org", mirror)), "6781234")
+        for bad in (
+            TOPIC.replace("rutracker.org", "rutracker.org.example"),
+            TOPIC + "&t=1",
+            TOPIC.replace("rutracker.org", "rutracker.org:8443"),
+            TOPIC.replace("https://", "https://user@"),
+            TOPIC.replace("/forum/viewtopic.php", "/forum/dl.php"),
+            "https://rutracker.org/forum/viewtopic.php?t=0",
+            None,
+        ):
+            with self.subTest(url=bad):
+                self.assertIsNone(parse(bad))
+        configured = Trackers([RU])
+        self.assertEqual(configured.refs(f"Topic ({TOPIC})."), {TopicRef("rutracker", "6781234")})
+        self.assertEqual(
+            configured.refs(TOPIC + " " + OTHER_TOPIC),
+            {TopicRef("rutracker", "6781234"), TopicRef("rutracker", "67812349")},
+        )
+
+    def test_pornolab_topic_parse_and_canonical_url(self):
+        self.assertEqual(PL.parse("https://pornolab.net/forum/viewtopic.php?t=42"), "42")
+        self.assertEqual(PORNOLAB.topic_url("42"), "https://pornolab.net/forum/viewtopic.php?t=42")
+        self.assertIsNone(PL.parse(TOPIC))
+        self.assertIsNone(RU.parse(PORNOLAB_TOPIC))
+
+    def test_refs_distinguish_trackers_with_same_id(self):
+        comment = "https://rutracker.org/forum/viewtopic.php?t=5 https://pornolab.net/forum/viewtopic.php?t=5"
+        self.assertEqual(
+            Trackers([RU, PL]).refs(comment), {TopicRef("rutracker", "5"), TopicRef("pornolab", "5")}
+        )
+        self.assertEqual(Trackers([RU]).refs(comment), {TopicRef("rutracker", "5")})
+        with self.assertRaises(DomainError) as missing:
+            Trackers([RU]).get("pornolab")
+        self.assertEqual(missing.exception.code, "TRACKER_NOT_CONFIGURED")
+
+    def test_classify_uses_only_given_tracker_domains(self):
+        item = {"url": "http://bt.t-ru.org/ann", "status": 4, "msg": "Torrent not registered"}
+        self.assertEqual(classify([item], PL), "unknown")
+        self.assertEqual(classify([item], RU), "not_registered")
+        own = {"url": PORNOLAB_TRACKER, "status": 4, "msg": "Torrent not registered"}
+        self.assertEqual(classify([own], PL), "not_registered")
+        self.assertEqual(classify([own], RU), "unknown")
+
+    def test_verify_announces_rejects_other_tracker(self):
+        pornolab = parse_torrent(fixture(comment=PORNOLAB_TOPIC, announce=PORNOLAB_TRACKER))
+        verify_announces(pornolab, PL)
+        with self.assertRaises(DomainError) as rejected:
+            verify_announces(pornolab, RU)
+        self.assertEqual(rejected.exception.code, "TRACKER_MISMATCH")
+        self.assertIn("unapproved tracker", str(rejected.exception))
+        only_auxiliary = parse_torrent(
+            fixture(announce=None, announce_list=[[b"http://retracker.local/announce"]])
+        )
+        with self.assertRaises(DomainError) as missing:
+            verify_announces(only_auxiliary, PL)
+        self.assertIn("no tracker from the allowed PornoLab domains", str(missing.exception))
+
+    def test_download_links_same_origin_only(self):
+        page_url = "https://rutracker.org/forum/viewtopic.php?t=5"
+        page = (
+            b'<a href="dl.php?t=5">ok</a>'
+            b'<a href="https://evil.example/forum/dl.php?t=5">foreign</a>'
+            b'<a href="dl.php?t=6">other</a>'
+            b'<a href="https://user@rutracker.org/forum/dl.php?t=5">userinfo</a>'
+            b'<a href="/forum/viewtopic.php?t=5">topic</a>'
+        )
+        self.assertEqual(
+            RUTRACKER.download_links(page, page_url, "5"), {"https://rutracker.org/forum/dl.php?t=5"}
+        )
 
     def test_tracker_classification(self):
         not_registered = {"url": TRACKER, "status": 4, "msg": " Not registered. "}
-        self.assertEqual(classify_trackers([not_registered]), "not_registered")
-        self.assertEqual(classify_trackers([not_registered, {"url": TRACKER, "status": 2}]), "mixed")
-        self.assertEqual(classify_trackers([{**not_registered, "msg": "User not registered"}]), "unreachable")
+        self.assertEqual(classify([not_registered]), "not_registered")
+        self.assertEqual(classify([not_registered, {"url": TRACKER, "status": 2}]), "mixed")
+        self.assertEqual(classify([{**not_registered, "msg": "User not registered"}]), "unreachable")
         # qBittorrent 5.x reports a tracker failure reply as status 5 and an unreachable endpoint as 6.
         self.assertEqual(
-            classify_trackers([{**not_registered, "status": 5, "msg": "Torrent not registered"}]),
+            classify([{**not_registered, "status": 5, "msg": "Torrent not registered"}]),
             "not_registered",
         )
-        self.assertEqual(
-            classify_trackers([{**not_registered, "status": 6, "msg": "timed out"}]), "unreachable"
-        )
-        self.assertEqual(
-            classify_trackers([{**not_registered, "url": "https://not-t-ru.org/ann"}]), "unknown"
-        )
+        self.assertEqual(classify([{**not_registered, "status": 6, "msg": "timed out"}]), "unreachable")
+        self.assertEqual(classify([{**not_registered, "url": "https://not-t-ru.org/ann"}]), "unknown")
 
     def test_metadata_hash_and_diff(self):
         original = parse_torrent(fixture())
@@ -41,12 +120,12 @@ class DomainTests(SimpleTestCase):
             layout_diff({path: {"size": size} for path, size in original.files.items()}, updated)["added"],
             ["Archive/notes.txt"],
         )
-        verify_announces(updated, [])
+        verify_announces(updated, RU)
         self.assertNotEqual(path_key("/data/A"), path_key("/data/a"))
         self.assertEqual(path_key("C:\\Data\\A"), path_key("c:\\data\\a"))
 
     def test_tracker_domains_in_multiple_announce_tiers(self):
-        extra = "tracker.example"
+        extra = ru(["tracker.example"])
         urls = [
             "http://BT2.T-RU.ORG.:2710/ann?passkey=test",
             "udp://bt4.t-ru.org:8080/announce",
@@ -54,10 +133,10 @@ class DomainTests(SimpleTestCase):
         ]
         metadata = parse_torrent(fixture(announce_list=[[urls[0].encode()], [u.encode() for u in urls[1:]]]))
         self.assertEqual(metadata.announces, (TRACKER, *urls))
-        verify_announces(metadata, [extra])
+        verify_announces(metadata, extra)
         for url in urls:
             with self.subTest(url=url):
-                self.assertEqual(classify_trackers([{"url": url, "status": 2}], [extra]), "working")
+                self.assertEqual(classify([{"url": url, "status": 2}], extra), "working")
         for url in (
             "https://bt2.t-ru.org.example/ann",
             "https://evil-t-ru.org/ann",
@@ -68,9 +147,9 @@ class DomainTests(SimpleTestCase):
         ):
             with self.subTest(url=url):
                 tracker = {"url": url, "status": 4, "msg": "Not registered"}
-                self.assertEqual(classify_trackers([tracker]), "unknown")
+                self.assertEqual(classify([tracker]), "unknown")
                 with self.assertRaises(DomainError) as rejected:
-                    verify_announces(parse_torrent(fixture(announce_list=[[url.encode()]])), [])
+                    verify_announces(parse_torrent(fixture(announce_list=[[url.encode()]])), RU)
                 self.assertEqual(rejected.exception.code, "TRACKER_MISMATCH")
 
     def test_rutracker_file_with_several_bt_hosts_and_retracker(self):
@@ -83,24 +162,24 @@ class DomainTests(SimpleTestCase):
             b"http://retracker.local/announce",
         ]
         metadata = parse_torrent(fixture(announce_list=[[urls[0]], urls[1:4], [urls[4]]]))
-        verify_announces(metadata, [])
+        verify_announces(metadata, RU)
         retracker = {"url": urls[4].decode(), "status": 4, "msg": "Connection refused"}
         not_registered = {"url": urls[3].decode(), "status": 4, "msg": "Torrent not registered"}
-        self.assertEqual(classify_trackers([not_registered, retracker]), "not_registered")
-        self.assertEqual(classify_trackers([{"url": urls[1].decode(), "status": 1}, retracker]), "unknown")
+        self.assertEqual(classify([not_registered, retracker]), "not_registered")
+        self.assertEqual(classify([{"url": urls[1].decode(), "status": 1}, retracker]), "unknown")
 
     def test_auxiliary_trackers_alone_or_unknown_hosts_are_rejected(self):
         retracker = [[b"http://retracker.local/announce"]]
         only_auxiliary = parse_torrent(fixture(announce=None, announce_list=retracker))
         self.assertEqual(only_auxiliary.announces, ("http://retracker.local/announce",))
         with self.assertRaises(DomainError) as missing:
-            verify_announces(only_auxiliary, [])
+            verify_announces(only_auxiliary, RU)
         self.assertIn("no tracker from the allowed RuTracker domains", str(missing.exception))
         foreign = parse_torrent(fixture(announce_list=[[b"udp://open.tracker.example:6969/announce"]]))
         with self.assertRaises(DomainError) as rejected:
-            verify_announces(foreign, [])
+            verify_announces(foreign, RU)
         self.assertIn("open.tracker.example", str(rejected.exception))
-        verify_announces(foreign, [], ["tracker.example"])
+        verify_announces(foreign, ru(auxiliary=["tracker.example"]))
 
     def test_invalid_torrents(self):
         for payload in (

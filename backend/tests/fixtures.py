@@ -11,6 +11,9 @@ from monitor.metadata import parse_torrent
 TOPIC = "https://rutracker.org/forum/viewtopic.php?t=6781234"
 OTHER_TOPIC = "https://rutracker.org/forum/viewtopic.php?t=67812349"
 TRACKER = "https://bt1.t-ru.org/ann"
+# Synthetic PornoLab-shaped values; no real tracker data or passkeys.
+PORNOLAB_TOPIC = "https://pornolab.net/forum/viewtopic.php?t=6781234"
+PORNOLAB_TRACKER = "https://bt.pornolab.net/ann"
 
 
 def bencode(value):
@@ -93,6 +96,7 @@ class FakeQB:
         tags="iso, watch",
         status="unregistered",
         files=None,
+        existing=None,
     ):
         self.version = version
         self.status = status
@@ -102,6 +106,7 @@ class FakeQB:
         self.add_failure = False
         self.ignored_add = False
         self.extra_trackers = []
+        self.tracker_url = TRACKER
         self.login_no_content = False
         self.category_path = ""
         self.mutations = []
@@ -113,7 +118,7 @@ class FakeQB:
         self.file_progress: dict[str, dict[str, float]] = {}
         self.priorities: dict[tuple[str, str], int] = {}
         self.username, self.password = f"qb{version}", f"fake-secret-{version}"
-        self.old = self.add_existing(fixture(files=files))
+        self.old = self.add_existing(fixture(files=files, **(existing or {})))
 
     def add_existing(self, data, state="uploading"):
         metadata = parse_torrent(data)
@@ -187,7 +192,7 @@ class FakeQB:
                 "timeout": (4, "Connection timeout"),
                 "working": (2, ""),
             }[self.status]
-            return 200, {}, [{"url": TRACKER, "status": code, "msg": message}, *self.extra_trackers]
+            return 200, {}, [{"url": self.tracker_url, "status": code, "msg": message}, *self.extra_trackers]
         if action == "torrents/files":
             return (
                 200,
@@ -255,10 +260,12 @@ class FakeQB:
 
 
 class FakeProwlarr:
-    def __init__(self, rows=None):
+    def __init__(self, rows=None, indexer=7):
         self.base = ""
         self.rows = rows if rows is not None else [(TOPIC, fixture(new=True))]
+        self.indexer = indexer
         self.requests = []
+        self.searched: list[str] = []
         self.publish_date = "2026-12-10T08:00:00Z"
 
     def respond(self, method, address, headers, message):
@@ -266,23 +273,36 @@ class FakeProwlarr:
         assert headers.get("X-Api-Key") == "fake-prowlarr-key"
         self.requests.append(parsed.path)
         if parsed.path == "/arr/api/v1/indexer":
-            return 200, {}, [{"id": 7, "name": "RuTracker", "enable": True, "protocol": "torrent"}]
-        if parsed.path == "/arr/api/v1/search":
-            assert parse_qs(parsed.query)["indexerIds"] == ["7"]
             return (
                 200,
                 {},
                 [
                     {
-                        "indexerId": 7,
+                        "id": 7,
+                        "name": "RuTracker",
+                        "enable": True,
+                        "protocol": "torrent",
+                        "definitionName": "rutracker",
+                    }
+                ],
+            )
+        if parsed.path == "/arr/api/v1/search":
+            self.searched.extend(parse_qs(parsed.query)["indexerIds"])
+            assert parse_qs(parsed.query)["indexerIds"] == [str(self.indexer)]
+            return (
+                200,
+                {},
+                [
+                    {
+                        "indexerId": self.indexer,
                         "infoUrl": url,
-                        "downloadUrl": self.base + f"/7/download?link={offset}",
+                        "downloadUrl": self.base + f"/{self.indexer}/download?link={offset}",
                         "publishDate": self.publish_date,
                     }
                     for offset, (url, _) in enumerate(self.rows)
                 ],
             )
-        if parsed.path == "/arr/7/download":
+        if parsed.path == f"/arr/{self.indexer}/download":
             offset = int(parse_qs(parsed.query)["link"][0])
             return 200, {}, self.rows[offset][1]
         return 404, {}, b""

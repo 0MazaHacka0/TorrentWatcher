@@ -24,8 +24,8 @@ from rest_framework.viewsets import ModelViewSet, ReadOnlyModelViewSet
 
 from .adapters import ProwlarrAPI, QBittorrent, resolve_fallback
 from .engine import path_key
-from .identity import HASH, STOPPED, DomainError, parse_topic
-from .models import Binding, Client, Delivery, Event, Fallback, Job, Prowlarr, Telegram, Topic
+from .identity import HASH, STOPPED, DomainError
+from .models import Binding, Client, Delivery, Event, Job, Prowlarr, Telegram, Topic, Tracker
 from .serializers import (
     BindingSerializer,
     ClientSerializer,
@@ -34,19 +34,22 @@ from .serializers import (
     JobSerializer,
     SettingsSerializer,
     TopicSerializer,
+    TrackerSerializer,
 )
 from .services import (
     OPEN,
     client_offline,
     client_online,
-    config,
+    definition_for,
     enqueue,
     event,
     exclusive,
     inventory,
     safe_snapshot,
     stats,
+    trackers,
 )
+from .trackers import REGISTRY
 
 
 class Page(PageNumberPagination):
@@ -61,7 +64,11 @@ class OperatorThrottle(UserRateThrottle):
 
 def error_response(error, context):
     if isinstance(error, DomainError):
-        status = 409 if error.code in {"BUSY", "ACTIVE_JOB", "DUPLICATE", "INVALID_STATE"} else 422
+        status = (
+            409
+            if error.code in {"BUSY", "ACTIVE_JOB", "DUPLICATE", "INVALID_STATE", "TRACKER_IN_USE"}
+            else 422
+        )
         return Response({"code": error.code, "message": str(error)}, status=status)
     if isinstance(error, IntegrityError):
         return Response(
@@ -252,6 +259,7 @@ class TopicsView(Guarded):
             results = results.filter(
                 Q(title__icontains=query)
                 | Q(external_id__icontains=query)
+                | Q(tracker__key__icontains=query)
                 | Q(bindings__active_hash__icontains=query)
             ).distinct()
         status = self.request.query_params.get("status", "")
@@ -267,15 +275,17 @@ class TopicsView(Guarded):
             clients = list(Client.objects.filter(pk__in=ids))
             if len(clients) != len(ids):
                 raise ValidationError("At least one selected client no longer exists.")
-            topic_id = parse_topic(serializer.validated_data["url"])
-            if Topic.objects.filter(external_id=topic_id).exists():
+            ref = trackers().parse_url(serializer.validated_data["url"])
+            if not ref:
+                raise ValidationError({"url": ["Enter a topic URL of an added tracker."]})
+            if Topic.objects.filter(tracker_id=ref.tracker, external_id=ref.external_id).exists():
                 raise DomainError("DUPLICATE", "This topic is already monitored.")
-            topic = serializer.save(external_id=topic_id)
+            topic = serializer.save(tracker_id=ref.tracker, external_id=ref.external_id)
             Binding.objects.bulk_create(Binding(topic=topic, client=client) for client in clients)
             event(
                 "info",
                 "audit",
-                "Added RuTracker topic #" + topic_id + ".",
+                f"Added {REGISTRY[ref.tracker].name} topic #{ref.external_id}.",
                 actor=self.request.user.get_username(),
             )
 
@@ -283,6 +293,70 @@ class TopicsView(Guarded):
         if "clients" in serializer.validated_data:
             raise ValidationError("Edit assignments using the binding endpoints.")
         return super().perform_update(serializer)
+
+
+class TrackersView(Guarded):
+    serializer_class = TrackerSerializer
+    queryset = Tracker.objects.order_by("key")
+    admin_only = True
+    lookup_field = "key"
+    lookup_value_regex = "[a-z0-9_]{1,32}"
+    host_fields = ("topic_hosts", "announce_hosts", "auxiliary_hosts")
+
+    def perform_create(self, serializer):
+        with exclusive(), transaction.atomic():
+            instance = serializer.save()
+            event(
+                "info",
+                "audit",
+                f"Added tracker {definition_for(instance.key).name}.",
+                actor=self.request.user.get_username(),
+            )
+
+    def perform_update(self, serializer):
+        with exclusive(), transaction.atomic():
+            before = {name: getattr(serializer.instance, name) for name in self.host_fields}
+            instance = serializer.save()
+            if any(getattr(instance, name) != value for name, value in before.items()):
+                Binding.objects.filter(topic__tracker=instance).update(next_check=timezone.now())
+            event(
+                "info",
+                "audit",
+                f"Updated tracker {definition_for(instance.key).name}.",
+                actor=self.request.user.get_username(),
+            )
+
+    def perform_destroy(self, instance):
+        with exclusive(), transaction.atomic():
+            if instance.topics.exists():
+                raise DomainError("TRACKER_IN_USE", "Remove this tracker's topics first.")
+            name = definition_for(instance.key).name
+            instance.delete()
+            event("info", "audit", f"Removed tracker {name}.", actor=self.request.user.get_username())
+
+
+@extend_schema(responses=OpenApiTypes.OBJECT)
+@api_view(["GET"])
+def tracker_kinds(request):
+    configured = set(Tracker.objects.values_list("key", flat=True))
+    return Response(
+        {
+            "items": [
+                {
+                    "key": item.key,
+                    "name": item.name,
+                    "canonical_host": item.canonical_host,
+                    "url_example": item.url_example,
+                    "topic_hosts": list(item.topic_hosts),
+                    "announce_domains": list(item.announce_domains),
+                    "auxiliary_domains": list(item.auxiliary_domains),
+                    "prowlarr_definitions": list(item.prowlarr_definitions),
+                    "configured": item.key in configured,
+                }
+                for item in REGISTRY.values()
+            ]
+        }
+    )
 
 
 class BindingsView(Guarded):
@@ -536,7 +610,10 @@ class PreviewInput(serializers.Serializer):
     client = serializers.UUIDField()
     offset = serializers.IntegerField(min_value=0, default=0)
     page_size = serializers.IntegerField(min_value=1, max_value=50, default=15)
-    include_stopped = serializers.BooleanField(default=False)
+    include_stopped = serializers.BooleanField(
+        default=False,
+        help_text="Include stopped and paused torrents. The response field hidden_stopped counts the excluded ones.",
+    )
     search = serializers.CharField(
         required=False,
         allow_blank=True,
@@ -564,7 +641,7 @@ def import_preview(request):
     values.is_valid(raise_exception=True)
     values = values.validated_data
     client = get_object_or_404(Client.objects.filter(enabled=True), pk=values["client"])
-    settings = config()
+    configured = trackers()
     with QBittorrent(client) as api:
         listed = api.info()
         rows = [row for row in listed if values["include_stopped"] or row.get("state") not in STOPPED]
@@ -581,14 +658,21 @@ def import_preview(request):
         offset = values["offset"]
         limit = offset + values["page_size"]
         preview = [
-            {**safe_snapshot(row), "topic_ids": sorted(ids)}
-            for row, ids in inventory(api, settings, rows[offset:limit])
+            {**safe_snapshot(row), "refs": sorted(refs)}
+            for row, refs in inventory(api, configured, rows[offset:limit])
         ]
-        counts = Counter(item["topic_ids"][0] for item in preview if len(item["topic_ids"]) == 1)
+        counts = Counter(item["refs"][0] for item in preview if len(item["refs"]) == 1)
         for item in preview:
-            item["ambiguous"] = len(item["topic_ids"]) > 1 or any(
-                counts[id_] > 1 for id_ in item["topic_ids"]
-            )
+            refs = item.pop("refs")
+            item["ambiguous"] = len(refs) > 1 or any(counts[ref] > 1 for ref in refs)
+            item["topics"] = [
+                {
+                    "tracker": ref.tracker,
+                    "tracker_name": REGISTRY[ref.tracker].name,
+                    "external_id": ref.external_id,
+                }
+                for ref in refs
+            ]
     return Response(
         {
             "items": preview,
@@ -610,25 +694,28 @@ def import_commit(request):
     values = values.validated_data
     with exclusive():
         client = get_object_or_404(Client.objects.filter(enabled=True), pk=values["client"])
-        settings = config()
+        configured = trackers()
         selected = set(values["hashes"])
         with QBittorrent(client) as api:
             matches = list(
-                inventory(api, settings, [row for row in api.info() if row.get("hash") in selected])
+                inventory(api, configured, [row for row in api.info() if row.get("hash") in selected])
             )
-        if len(matches) != len(selected) or any(len(ids) != 1 for _, ids in matches):
-            raise ValidationError("Every selected torrent must have one identifiable RuTracker topic.")
-        topic_ids = [next(iter(ids)) for _, ids in matches]
-        if len(set(topic_ids)) != len(topic_ids):
+        if len(matches) != len(selected) or any(len(refs) != 1 for _, refs in matches):
+            raise ValidationError(
+                "Every selected torrent must have one identifiable topic of an added tracker."
+            )
+        refs = [next(iter(item)) for _, item in matches]
+        if len(set(refs)) != len(refs):
             raise ValidationError("Select only one torrent per topic on this client.")
         created = 0
         with transaction.atomic():
-            for (row, _), topic_id in zip(matches, topic_ids, strict=True):
+            for (row, _), ref in zip(matches, refs, strict=True):
                 topic, _ = Topic.objects.get_or_create(
-                    external_id=topic_id,
+                    tracker_id=ref.tracker,
+                    external_id=ref.external_id,
                     defaults={
                         "title": safe_snapshot(row)["name"],
-                        "url": "https://rutracker.org/forum/viewtopic.php?t=" + topic_id,
+                        "url": REGISTRY[ref.tracker].topic_url(ref.external_id),
                     },
                 )
                 binding, added = Binding.objects.get_or_create(
@@ -671,20 +758,23 @@ def test_prowlarr(request):
     return Response({"items": items})
 
 
-class FallbackTest(serializers.Serializer):
+class TrackerTest(serializers.Serializer):
     topic = serializers.UUIDField()
 
 
-@extend_schema(request=FallbackTest, responses=OpenApiTypes.OBJECT)
+@extend_schema(request=TrackerTest, responses=OpenApiTypes.OBJECT)
 @api_view(["POST"])
 @throttle_classes([OperatorThrottle])
-def test_fallback(request):
+def test_tracker(request, key):
     require_role(request, admin=True)
-    values = FallbackTest(data=request.data)
+    values = TrackerTest(data=request.data)
     values.is_valid(raise_exception=True)
+    get_object_or_404(Tracker, pk=key)
     topic = get_object_or_404(Topic, pk=values.validated_data["topic"])
-    fallback = get_object_or_404(Fallback, pk=1)
-    candidate = resolve_fallback(fallback, topic, "", config())
+    if topic.tracker_id != key:
+        raise ValidationError({"topic": ["Select a topic of this tracker."]})
+    configured = trackers()
+    candidate = resolve_fallback(configured.get(key), configured, topic, "")
     return Response({"hash": candidate.metadata.hash, "files": len(candidate.metadata.files)})
 
 

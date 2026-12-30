@@ -18,7 +18,7 @@ export type Binding = {
   next_check: string; observed_at: string | null; state_at: string | null; consecutive: number; snapshot: Snapshot;
 };
 export type Topic = {
-  id: string; external_id: string; url: string; title: string; enabled: boolean; policy: Policy;
+  id: string; readonly tracker: string; readonly tracker_name: string; external_id: string; url: string; title: string; enabled: boolean; policy: Policy;
   interval: number | null; cron: string; bindings: Binding[];
   readonly tracker_exists: boolean | null; readonly tracker_hash: string;
   readonly tracker_registered_at: string | null; readonly tracker_checked_at: string | null;
@@ -43,21 +43,32 @@ export type Job = {
     };
   };
 };
-export type Indexer = { id: number; name: string; enabled: boolean; protocol: string; redirect: boolean };
-export type PreviewItem = Snapshot & { hash: string; topic_ids: string[]; ambiguous: boolean };
+export type Indexer = { id: number; name: string; enabled: boolean; protocol: string; redirect: boolean; definition: string };
+export type TopicRef = { tracker: string; tracker_name: string; external_id: string };
+export type PreviewItem = Snapshot & { hash: string; topics: TopicRef[]; ambiguous: boolean };
 export type Preview = { items: PreviewItem[]; total: number; hidden_stopped: number; offset: number; next: number | null };
 export type Prowlarr = {
-  base_url: string; api_key?: string; has_key: boolean; enabled: boolean; indexer_id: number;
+  base_url: string; api_key?: string; has_key: boolean; enabled: boolean;
   tls_verify: boolean; timeout: number;
 };
-export type Fallback = { host: string; enabled: boolean; cookie?: string; has_cookie: boolean };
+export type Tracker = {
+  key: string; readonly name: string; indexer_id: number; fallback_enabled: boolean; fallback_host: string;
+  cookie?: string; clear_cookie?: boolean; readonly has_cookie: boolean;
+  topic_hosts: string[]; announce_hosts: string[]; auxiliary_hosts: string[];
+  readonly builtin_topic_hosts: string[]; readonly builtin_announce_domains: string[]; readonly builtin_auxiliary_domains: string[];
+  readonly allowed_topic_hosts: string[]; readonly allowed_announce_domains: string[]; readonly allowed_auxiliary_domains: string[];
+  readonly topics: number; readonly url_example: string; readonly prowlarr_definitions: string[];
+};
+export type TrackerKind = {
+  key: string; name: string; canonical_host: string; url_example: string; topic_hosts: string[]; announce_domains: string[];
+  auxiliary_domains: string[]; prowlarr_definitions: string[]; configured: boolean;
+};
 export type Telegram = {
   token?: string; enabled: boolean; chat_id: string; thread_id: number | null; events: string[]; has_token: boolean;
 };
 export type Settings = {
   policy: Policy; remove_old: boolean; ignore_stopped_topic_overlap: boolean; start_after_verify: boolean; auto_layout_changes: boolean; tracker_info_enabled: boolean; checks_enabled: boolean; check_minutes: number; sync_minutes: number; confirmation_checks: number;
-  timezone: string; log_retention_days: number; topic_hosts: string[]; announce_hosts: string[]; auxiliary_hosts: string[];
-  readonly allowed_announce_domains: string[]; readonly allowed_auxiliary_hosts: string[];
+  timezone: string; log_retention_days: number;
 };
 
 export class ApiError extends Error {

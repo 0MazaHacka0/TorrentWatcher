@@ -1,6 +1,6 @@
-# The project name, database defaults and TORRENTWATCH_ENCRYPTION_KEY keep their pre-rename
-# values: changing them would detach existing volumes, databases and encrypted secrets.
-name: torrentwatch
+# Database defaults and TORRENTWATCH_ENCRYPTION_KEY keep their pre-rename names: changing them
+# would detach existing databases and encrypted secrets. Renaming the project detaches the volumes.
+name: torrentwatcher
 
 x-backend: &backend
   image: ${TW_IMAGE_NAMESPACE:-atomicpowerman}/torrentwatcher-backend:${TW_VERSION:-latest}
@@ -99,7 +99,7 @@ services:
       context: .
       target: frontend
     restart: unless-stopped
-    networks: [egress]
+    networks: [egress, torrentwatch_ai-network]
     depends_on:
       api:
         condition: service_healthy
@@ -116,6 +116,8 @@ networks:
     internal: true
   # Outbound access (download clients, Prowlarr, trackers, Telegram) and the published web port.
   egress: {}
+  torrentwatch_ai-network:
+    external: true
 volumes:
   postgres_data:
   redis_data:

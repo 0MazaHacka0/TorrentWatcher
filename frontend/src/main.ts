@@ -8,6 +8,7 @@ import Dashboard from './Dashboard.vue';
 import Torrents from './Torrents.vue';
 import Clients from './Clients.vue';
 import Integrations from './Integrations.vue';
+import Trackers from './Trackers.vue';
 import Activity from './Activity.vue';
 import Updates from './Updates.vue';
 import {i18n} from './state';
@@ -20,6 +21,7 @@ const router = createRouter({
     {path: '/', name: 'overview', component: Dashboard},
     {path: '/torrents', name: 'torrents', component: Torrents},
     {path: '/clients', name: 'clients', component: Clients},
+    {path: '/trackers', name: 'trackers', component: Trackers},
     {path: '/indexers', name: 'indexers', component: Integrations, props: { page: 'indexers' }},
     {path: '/notifications', name: 'notifications', component: Integrations, props: { page: 'notifications' }},
     {path: '/settings', name: 'settings', component: Integrations, props: { page: 'settings' }},

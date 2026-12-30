@@ -275,3 +275,68 @@ class QBittorrentLoginTests(SimpleTestCase):
             str(caught.exception),
             "Could not communicate with qBittorrent Remote NAS: the connection was refused.",
         )
+
+
+class TrackerIconTests(SimpleTestCase):
+    PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+
+    def client(self, routes):
+        import httpx
+
+        def handler(request):
+            status, headers, body = routes.get(str(request.url), (404, {}, b""))
+            return httpx.Response(status, headers=headers, content=body)
+
+        return httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False)
+
+    def test_sniff_accepts_raster_images_only(self):
+        from monitor.icons import sniff
+
+        self.assertEqual(sniff(b"\x00\x00\x01\x00rest"), "image/x-icon")
+        self.assertEqual(sniff(self.PNG), "image/png")
+        self.assertEqual(sniff(b"GIF89a..."), "image/gif")
+        self.assertEqual(sniff(b"RIFF\x00\x00\x00\x00WEBPVP8 "), "image/webp")
+        self.assertEqual(sniff(b"<svg xmlns='http://www.w3.org/2000/svg'/>"), "")
+        self.assertEqual(sniff(b"<!doctype html>"), "")
+
+    def test_page_icon_resolves_link_relative_to_home(self):
+        from monitor.icons import page_icon
+
+        page = b'<head><link rel="stylesheet" href="/a.css"><link REL="shortcut icon" href="/s/fav.png?v=2"></head>'
+        self.assertEqual(page_icon(page, "https://rutracker.org/"), "https://rutracker.org/s/fav.png?v=2")
+        self.assertEqual(page_icon(b"<link rel=preload href=/x>", "https://rutracker.org/"), "")
+
+    def test_hosts_are_limited_to_the_tracker_and_https(self):
+        from monitor.icons import allowed
+
+        self.assertTrue(allowed(RUTRACKER, "https://rutracker.org/favicon.ico"))
+        self.assertTrue(allowed(RUTRACKER, "https://static.rutracker.org/favicon.ico"))
+        self.assertFalse(allowed(RUTRACKER, "http://rutracker.org/favicon.ico"))
+        self.assertFalse(allowed(RUTRACKER, "https://evil-rutracker.org/favicon.ico"))
+        self.assertFalse(allowed(RUTRACKER, "https://127.0.0.1/favicon.ico"))
+        self.assertFalse(allowed(RUTRACKER, "https://user:pw@rutracker.org/favicon.ico"))
+
+    def test_fetch_follows_redirects_only_within_tracker_hosts(self):
+        from monitor.icons import ICON_LIMIT, fetch
+
+        moved = {"location": "https://static.rutracker.org/f.png"}
+        routes = {
+            "https://rutracker.org/favicon.ico": (301, moved, b""),
+            "https://static.rutracker.org/f.png": (200, {}, self.PNG),
+            "https://rutracker.org/away": (302, {"location": "https://example.com/f.png"}, b""),
+        }
+        with self.client(routes) as http:
+            self.assertEqual(
+                fetch(http, RUTRACKER, "https://rutracker.org/favicon.ico", ICON_LIMIT), self.PNG
+            )
+            with self.assertRaises(DomainError) as caught:
+                fetch(http, RUTRACKER, "https://rutracker.org/away", ICON_LIMIT)
+        self.assertEqual(caught.exception.code, "ICON_HOST")
+
+    def test_fetch_enforces_size_limit(self):
+        from monitor.icons import fetch
+
+        routes = {"https://rutracker.org/favicon.ico": (200, {}, self.PNG * 100)}
+        with self.client(routes) as http, self.assertRaises(DomainError) as caught:
+            fetch(http, RUTRACKER, "https://rutracker.org/favicon.ico", 64)
+        self.assertEqual(caught.exception.code, "RESPONSE_TOO_LARGE")

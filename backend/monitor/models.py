@@ -77,6 +77,19 @@ class Tracker(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
 
+class TrackerIcon(models.Model):
+    """Favicon of a tracker's site, kept apart from Tracker so its bytes load only when served."""
+
+    tracker = models.OneToOneField(
+        Tracker, on_delete=models.CASCADE, primary_key=True, related_name="icon", db_column="tracker_key"
+    )
+    data = models.BinaryField(default=bytes, blank=True)  # empty until the first successful download
+    content_type = models.CharField(max_length=32, blank=True)
+    sha256 = models.CharField(max_length=64, blank=True)
+    checked_at = models.DateTimeField()  # last download attempt, successful or not
+    changed_at = models.DateTimeField(null=True, blank=True)
+
+
 class Topic(UUIDModel):
     # Stable identity is (tracker, external_id).
     tracker = models.ForeignKey(

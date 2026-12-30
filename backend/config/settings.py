@@ -129,6 +129,12 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": 60.0,
         "options": {"expires": 55},
     },
+    # Hourly pass; each icon is re-downloaded at most once a day (missing ones hourly).
+    "sync-tracker-icons": {
+        "task": "monitor.sync_icons",
+        "schedule": 3600.0,
+        "options": {"expires": 3500},
+    },
 }
 CACHES = {
     "default": (

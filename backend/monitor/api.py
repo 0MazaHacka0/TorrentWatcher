@@ -25,7 +25,7 @@ from rest_framework.viewsets import ModelViewSet, ReadOnlyModelViewSet
 from .adapters import ProwlarrAPI, QBittorrent, resolve_fallback
 from .engine import path_key
 from .identity import HASH, STOPPED, DomainError
-from .models import Binding, Client, Delivery, Event, Job, Prowlarr, Telegram, Topic, Tracker
+from .models import Binding, Client, Delivery, Event, Job, Prowlarr, Telegram, Topic, Tracker, TrackerIcon
 from .serializers import (
     BindingSerializer,
     ClientSerializer,
@@ -47,6 +47,7 @@ from .services import (
     inventory,
     request_tracker_info,
     safe_snapshot,
+    send_after_commit,
     stats,
     trackers,
 )
@@ -313,6 +314,7 @@ class TrackersView(Guarded):
                 f"Added tracker {definition_for(instance.key).name}.",
                 actor=self.request.user.get_username(),
             )
+            send_after_commit("monitor.sync_icons")
 
     def perform_update(self, serializer):
         with exclusive(), transaction.atomic():
@@ -334,6 +336,23 @@ class TrackersView(Guarded):
             name = definition_for(instance.key).name
             instance.delete()
             event("info", "audit", f"Removed tracker {name}.", actor=self.request.user.get_username())
+
+
+@extend_schema(responses={(200, "image/*"): OpenApiTypes.BINARY, 304: None, 404: OpenApiTypes.OBJECT})
+@api_view(["GET"])
+def tracker_icon(request, key):
+    """Tracker site favicon cached by the service; the browser never contacts the tracker."""
+    icon = get_object_or_404(TrackerIcon.objects.exclude(sha256=""), pk=key)
+    etag = f'"{icon.sha256}"'
+    if request.headers.get("If-None-Match") == etag:
+        response = HttpResponse(status=304)
+    else:
+        response = HttpResponse(bytes(icon.data), content_type=icon.content_type)
+    response["ETag"] = etag
+    response["Cache-Control"] = "private, max-age=3600"
+    response["X-Content-Type-Options"] = "nosniff"
+    response["Content-Security-Policy"] = "default-src 'none'"
+    return response
 
 
 @extend_schema(responses=OpenApiTypes.OBJECT)

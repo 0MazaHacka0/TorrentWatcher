@@ -27,6 +27,7 @@ urls = [
     path("checks", api.check_all),
     path("tracker-kinds", api.tracker_kinds),
     path("trackers/<str:key>/test", api.test_tracker),
+    path("trackers/<str:key>/icon", api.tracker_icon),
     path("imports/preview", api.import_preview),
     path("imports/commit", api.import_commit),
     path("sources/prowlarr/indexers", api.indexers),

@@ -3,6 +3,7 @@ import {computed, onMounted, onUnmounted, ref, watch} from 'vue';
 import Badge from './Badge.vue';
 import Icon from './Icon.vue';
 import Pagination from './Pagination.vue';
+import TrackerIcon from './TrackerIcon.vue';
 import {api, search} from './api';
 import type {Page, Topic} from './api';
 import {bindingStatus, date, label, percent, problem, size, time, topicTrackerStatus, torrentState, trackerState, tx} from './state';
@@ -98,7 +99,7 @@ defineExpose({load});
       <tbody>
         <tr v-for="topic in listing?.results" :key="topic.id">
           <td><button type="button" class="torrent-name" @click="emit('open', topic)">
-            <span class="glyph torrent-icon box"><Icon name="box"/></span>
+            <span class="glyph torrent-icon box"><TrackerIcon :tracker="topic.tracker" fallback="box"/></span>
             <span><strong>{{ topic.title || topic.tracker_name + ' #' + topic.external_id }}</strong>
               <small>{{ topic.tracker_name }} #{{ topic.external_id }}<template v-if="topicSize(topic)"> <span class="middot">·</span> {{ topicSize(topic) }}</template></small></span>
           </button></td>

@@ -141,6 +141,7 @@ tbody tr:hover { background: #ffffff03; }
 .torrent-name small { margin-top: 3px; color: var(--muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
 .torrent-icon { width: 30px; height: 30px; }
 .torrent-icon .icon { width: 16px; height: 16px; }
+.tracker-favicon { width: 16px; height: 16px; object-fit: contain; }
 .torrent-icon.sky { background: #c3a0f626; color: #d3b6ff; }
 .torrent-icon.film { background: #fdad6623; color: #ffbe81; }
 .torrent-icon.box { background: #9bb5ff1a; color: var(--blue); }

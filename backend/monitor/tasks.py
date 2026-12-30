@@ -131,6 +131,14 @@ def sync_tracker():
         sync_tracker_topics()
 
 
+@shared_task(name="monitor.sync_icons")
+def sync_icons():
+    """Download tracker favicons that are missing or older than a day."""
+    from .icons import refresh_icons
+
+    refresh_icons()
+
+
 @shared_task(name="monitor.sync_topics")
 def sync_topics(topic_ids):
     """On-demand public tracker data refresh for selected topics; read-only."""

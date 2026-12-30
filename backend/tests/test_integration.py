@@ -10,6 +10,7 @@ from django.test import TestCase
 from django.utils import timezone
 
 from monitor.engine import process
+from monitor.identity import DomainError
 from monitor.metadata import parse_torrent
 from monitor.models import Binding, Client, Delivery, Event, Job, Policy, Prowlarr, Telegram, Topic, Tracker
 from monitor.security import encrypt
@@ -1065,3 +1066,28 @@ class TrackerTests(IntegrationCase):
             job = self.execute_job()
         self.assertEqual(job.detail["error_code"], "TRACKER_NOT_CONFIGURED")
         self.assertEqual(self.nas.mutations, [])
+
+    def test_tracker_icon_is_cached_served_and_kept_on_failure(self):
+        from monitor.icons import refresh_icons
+        from monitor.models import TrackerIcon
+
+        png = b"\x89PNG\r\n\x1a\n" + b"\x01" * 8
+        self.assertEqual(self.web.get("/api/v1/trackers/rutracker/icon").status_code, 404)
+        with patch("monitor.icons.download", return_value=(png, "image/png")) as download:
+            self.assertEqual(refresh_icons(), 1)
+            self.assertEqual(refresh_icons(), 0)  # fresh icons are not downloaded again within a day
+        self.assertEqual(download.call_count, 1)
+        response = self.web.get("/api/v1/trackers/rutracker/icon")
+        self.assertEqual((response.status_code, response["Content-Type"]), (200, "image/png"))
+        self.assertEqual(response.content, png)
+        self.assertEqual(response["X-Content-Type-Options"], "nosniff")
+        cached = self.web.get("/api/v1/trackers/rutracker/icon", HTTP_IF_NONE_MATCH=response["ETag"])
+        self.assertEqual(cached.status_code, 304)
+        TrackerIcon.objects.update(checked_at=timezone.now() - timedelta(days=2))
+        failure = DomainError("NETWORK_ERROR", "offline")
+        with patch("monitor.icons.download", side_effect=failure):
+            self.assertEqual(refresh_icons(), 0)
+        self.assertEqual(self.web.get("/api/v1/trackers/rutracker/icon").content, png)
+        self.assertGreater(TrackerIcon.objects.get().checked_at, timezone.now() - timedelta(minutes=1))
+        self.web.logout()
+        self.assertEqual(self.web.get("/api/v1/trackers/rutracker/icon").status_code, 403)

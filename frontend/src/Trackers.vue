@@ -5,6 +5,7 @@ import type {Indexer, Page, Prowlarr, Tracker, TrackerKind} from './api';
 import {announce, problem, tx} from './state';
 import Icon from './Icon.vue';
 import Modal from './Modal.vue';
+import TrackerIcon from './TrackerIcon.vue';
 
 type Draft = {
   key: string; indexer_id: number; fallback_enabled: boolean; fallback_host: string; cookie: string;
@@ -105,7 +106,7 @@ function remove(row: Tracker) {
   <p v-if="error && !editor" class="problem" role="alert">{{ error }}</p>
   <div class="client-grid">
     <section v-for="row in records" :key="row.key" class="panel config-card">
-      <div class="config-header"><span class="glyph metric-icon blue"><Icon name="trackers"/></span>
+      <div class="config-header"><span class="glyph metric-icon blue"><TrackerIcon :tracker="row.key" fallback="trackers"/></span>
         <span :class="['badge', row.fallback_enabled ? 'teal' : 'muted']"><i></i>{{ tx('Fallback','Резервный запрос') }}: {{ row.fallback_enabled ? tx('enabled','включён') : tx('disabled','выключен') }}</span></div>
       <h2>{{ row.name }}</h2><p class="endpoint">{{ canonicalHost(row) }}</p>
       <div class="config-meta">

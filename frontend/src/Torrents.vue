@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed, onMounted, ref} from 'vue';
+import {computed, onBeforeUnmount, onMounted, ref} from 'vue';
 import {useRoute} from 'vue-router';
 import Badge from './Badge.vue';
 import Modal from './Modal.vue';
@@ -30,6 +30,8 @@ const editing = ref(false);
 const importClient = ref('');
 const preview = ref<Preview>();
 const showStopped = ref(false);
+const importSearch = ref('');
+const loading = ref(false);
 const checked = ref<string[]>([]);
 const available = computed(() => clients.value.filter(client => !current.value?.bindings.some(item => item.client === client.id)));
 
@@ -140,15 +142,37 @@ function queue(item: Binding, action: string, payload?: unknown) {
   });
 }
 function openImport() {
-  preview.value = undefined; checked.value = []; importClient.value = ''; showStopped.value = false;
+  preview.value = undefined; checked.value = []; importClient.value = ''; showStopped.value = false; importSearch.value = '';
+  previewRequest += 1; loading.value = false;
   open('import');
 }
-function previewImport(offset = 0) {
-  void mutate(async () => {
+/* Previews run outside mutate(): typing must not block on, or be blocked by, an earlier request.
+   Only the latest request may update the dialog; slower stale responses are dropped. */
+let previewRequest = 0;
+let searchTimer: number | undefined;
+async function previewImport(offset = 0) {
+  window.clearTimeout(searchTimer);
+  if (!importClient.value || modal.value !== 'import') return;
+  const request = ++previewRequest;
+  loading.value = true;
+  dialogError.value = '';
+  try {
+    const result = await api<Preview>('imports/preview','POST',{client:importClient.value,offset,page_size:15,
+      include_stopped:showStopped.value,search:importSearch.value.trim()});
+    if (request !== previewRequest) return;
     checked.value = [];
-    preview.value = await api<Preview>('imports/preview','POST',{client:importClient.value,offset,page_size:15,include_stopped:showStopped.value});
-  });
+    preview.value = result;
+  } catch (e) {
+    if (request === previewRequest) dialogError.value = problem(e);
+  } finally {
+    if (request === previewRequest) loading.value = false;
+  }
 }
+function searchImport() {
+  window.clearTimeout(searchTimer);
+  searchTimer = window.setTimeout(() => { void previewImport(); }, 400);
+}
+onBeforeUnmount(() => window.clearTimeout(searchTimer));
 function commitImport() {
   void mutate(async () => {
     const result = await api<{imported:number}>('imports/commit','POST',{client:importClient.value,hashes:checked.value});
@@ -264,24 +288,28 @@ function commitImport() {
   <Modal v-if="modal === 'import'" wide :title="tx('Import from qBittorrent','Импорт из qBittorrent')" @close="open(null)">
     <div class="dialog-body">
       <div class="form-grid">
-        <label class="field"><span>{{ tx('Client','Клиент') }}</span><select v-model="importClient" @change="preview = undefined; checked = []"><option value="">{{ tx('Select client','Выберите клиента') }}</option><option v-for="client in clients" :key="client.id" :value="client.id" :disabled="!client.enabled">{{ client.name }}</option></select></label>
-        <button class="button import-preview" :disabled="busy || !importClient" @click="previewImport()">{{ tx('Preview','Предпросмотр') }}</button>
+        <label class="field"><span>{{ tx('Client','Клиент') }}</span><select v-model="importClient" @change="preview = undefined; checked = []; importSearch && searchImport()"><option value="">{{ tx('Select client','Выберите клиента') }}</option><option v-for="client in clients" :key="client.id" :value="client.id" :disabled="!client.enabled">{{ client.name }}</option></select></label>
+        <button class="button import-preview" :disabled="busy || loading || !importClient" @click="previewImport()">{{ tx('Preview','Предпросмотр') }}</button>
       </div>
+      <label class="field"><span>{{ tx('Search by name or info hash','Поиск по названию или info hash') }}</span>
+        <input v-model="importSearch" type="search" maxlength="200" :disabled="!importClient" :placeholder="tx('Start typing…','Начните вводить…')" @input="searchImport" @keydown.enter.prevent="previewImport()"></label>
       <label class="toggle-row"><span><strong>{{ tx('Show stopped torrents','Показывать остановленные') }}</strong>
         <small v-if="preview && !showStopped && preview.hidden_stopped">{{ tx('Hidden stopped torrents: ','Скрыто остановленных: ') }}{{ preview.hidden_stopped }}</small></span>
-        <input v-model="showStopped" class="switch" type="checkbox" :disabled="busy" @change="preview && previewImport()"></label>
+        <input v-model="showStopped" class="switch" type="checkbox" :disabled="busy || loading" @change="preview && previewImport()"></label>
       <p v-if="dialogError" class="problem" role="alert">{{ dialogError }}</p>
+      <p v-if="loading" role="status"><small>{{ tx('Searching…','Поиск…') }}</small></p>
       <fieldset v-if="preview" class="check-list">
         <legend>{{ tx('Torrents on client','Торренты на клиенте') }} · {{ preview.total }}</legend>
+        <p v-if="!preview.items.length">{{ importSearch.trim() ? tx('Nothing matches the search.','Ничего не найдено.') : tx('No torrents to show.','Нет торрентов для показа.') }}</p>
         <label v-for="item in preview.items" :key="item.hash">
           <input v-model="checked" :value="item.hash" type="checkbox" :disabled="item.topic_ids.length !== 1">
           <span>{{ item.name }}</span><small>{{ item.topic_ids.map(id => '#' + id).join(', ') || tx('No topic URL','Ссылка не найдена') }}</small>
         </label>
       </fieldset>
       <div v-if="preview" class="form-actions">
-        <button class="button secondary" :disabled="busy || preview.offset === 0" @click="previewImport(Math.max(0, preview.offset - 15))">{{ tx('Previous','Назад') }}</button>
-        <button class="button secondary" :disabled="busy || preview.next === null" @click="preview.next !== null && previewImport(preview.next)">{{ tx('Next','Далее') }}</button>
-        <button class="button primary" :disabled="busy || !checked.length" @click="commitImport">{{ tx('Import selected','Импортировать выбранные') }}</button>
+        <button class="button secondary" :disabled="busy || loading || preview.offset === 0" @click="previewImport(Math.max(0, preview.offset - 15))">{{ tx('Previous','Назад') }}</button>
+        <button class="button secondary" :disabled="busy || loading || preview.next === null" @click="preview.next !== null && previewImport(preview.next)">{{ tx('Next','Далее') }}</button>
+        <button class="button primary" :disabled="busy || loading || !checked.length" @click="commitImport">{{ tx('Import selected','Импортировать выбранные') }}</button>
       </div>
     </div>
   </Modal>

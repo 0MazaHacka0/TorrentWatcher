@@ -535,7 +535,17 @@ class WorkflowTests(TestCase):
         listing = self.post("imports/preview", {"client": str(client.pk), "include_stopped": True}).json()
         self.assertIn(stopped.hash, [item["hash"] for item in listing["items"]])
         self.assertEqual((listing["total"], listing["hidden_stopped"]), (2, 0))
+        other = self.nas.add_existing(fixture(name=b"Concert Recording"))
+        query = {"client": str(client.pk), "include_stopped": True}
+        listing = self.post("imports/preview", {**query, "search": "  concert "}).json()
+        self.assertEqual([item["hash"] for item in listing["items"]], [other.hash])
+        self.assertEqual((listing["total"], listing["hidden_stopped"]), (1, 0))
+        listing = self.post("imports/preview", {**query, "search": self.nas.old.hash[:8].upper()}).json()
+        self.assertEqual([item["hash"] for item in listing["items"]], [self.nas.old.hash])
+        listing = self.post("imports/preview", {"client": str(client.pk), "search": "nothing"}).json()
+        self.assertEqual((listing["items"], listing["total"], listing["hidden_stopped"]), ([], 0, 1))
         del self.nas.rows[stopped.hash]
+        del self.nas.rows[other.hash]
         payload = {"client": str(client.pk), "hashes": [self.nas.old.hash]}
         self.assertEqual(self.post("imports/commit", payload).json()["imported"], 1)
         self.assertEqual(self.post("imports/commit", payload).json()["imported"], 0)

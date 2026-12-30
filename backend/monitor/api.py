@@ -537,6 +537,13 @@ class PreviewInput(serializers.Serializer):
     offset = serializers.IntegerField(min_value=0, default=0)
     page_size = serializers.IntegerField(min_value=1, max_value=50, default=15)
     include_stopped = serializers.BooleanField(default=False)
+    search = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=200,
+        trim_whitespace=True,
+        help_text="Case-insensitive substring of the torrent name or info hash.",
+    )
 
 
 class ImportInput(serializers.Serializer):
@@ -561,6 +568,16 @@ def import_preview(request):
     with QBittorrent(client) as api:
         listed = api.info()
         rows = [row for row in listed if values["include_stopped"] or row.get("state") not in STOPPED]
+        hidden_stopped = len(listed) - len(rows)
+        # Filter before inventory(): each matched row costs one properties request to the client.
+        needle = values.get("search", "").casefold()
+        if needle:
+            rows = [
+                row
+                for row in rows
+                if needle in str(row.get("name", "")).casefold()
+                or needle in str(row.get("hash", "")).casefold()
+            ]
         offset = values["offset"]
         limit = offset + values["page_size"]
         preview = [
@@ -576,7 +593,7 @@ def import_preview(request):
         {
             "items": preview,
             "total": len(rows),
-            "hidden_stopped": len(listed) - len(rows),
+            "hidden_stopped": hidden_stopped,
             "offset": offset,
             "next": limit if limit < len(rows) else None,
         }

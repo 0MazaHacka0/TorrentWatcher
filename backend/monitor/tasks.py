@@ -129,3 +129,11 @@ def sync_tracker():
     settings = config()
     if settings.checks_enabled and settings.tracker_info_enabled and tracker_due():
         sync_tracker_topics()
+
+
+@shared_task(name="monitor.sync_topics")
+def sync_topics(topic_ids):
+    """On-demand public tracker data refresh for selected topics; read-only."""
+    from .sync import sync_topics_now
+
+    sync_topics_now(topic_ids)

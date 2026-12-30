@@ -14,8 +14,8 @@ from monitor.metadata import parse_torrent
 from monitor.models import Binding, Client, Delivery, Event, Job, Policy, Prowlarr, Telegram, Topic, Tracker
 from monitor.security import encrypt
 from monitor.services import config, enqueue
-from monitor.sync import sync_client_states, sync_tracker_topics
-from monitor.tasks import dispatch
+from monitor.sync import sync_client_states, sync_topics_now, sync_tracker_topics
+from monitor.tasks import dispatch, sync_topics
 from tests.fixtures import (
     OTHER_TOPIC,
     PORNOLAB_TOPIC,
@@ -791,6 +791,42 @@ class WorkflowTests(IntegrationCase):
         self.assertEqual([action for action, _ in self.nas.mutations], ["add", "recheck", "start"])
         self.assertEqual(self.nas.rows[self.nas.old.hash]["state"], "stoppedUP")
 
+    def test_import_queues_tracker_info_for_unchecked_topics(self):
+        self.nas_binding.delete()
+        client = Client.objects.get(name="Main NAS")
+        payload = {"client": str(client.pk), "hashes": [self.nas.old.hash]}
+        with patch("config.celery.app.send_task") as send, self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(self.post("imports/commit", payload).json()["imported"], 1)
+        send.assert_called_once_with("monitor.sync_topics", args=[[str(self.topic.pk)]])
+        self.assertEqual(sync_topics(*send.call_args.kwargs["args"]), None)
+        self.topic.refresh_from_db()
+        self.assertTrue(self.topic.tracker_exists)
+        self.assertIsNotNone(self.topic.tracker_checked_at)
+        Binding.objects.filter(topic=self.topic, client=client).delete()
+        with patch("config.celery.app.send_task") as send, self.captureOnCommitCallbacks(execute=True):
+            self.post("imports/commit", payload)
+        send.assert_not_called()
+        self.assertEqual(self.nas.mutations, [])
+
+    def test_manual_check_refreshes_tracker_info_only_on_tracker_error(self):
+        with patch("monitor.engine.request_tracker_info") as request:
+            self.post(f"bindings/{self.nas_binding.pk}/check")
+            process(Job.objects.filter(binding=self.nas_binding).latest("created_at").pk)
+            request.assert_not_called()
+            self.nas.status = "unregistered"
+            self.execute_job()
+            request.assert_not_called()
+            self.post(f"bindings/{self.nas_binding.pk}/check")
+            process(Job.objects.filter(binding=self.nas_binding).latest("created_at").pk)
+            request.assert_called_once_with([self.topic.pk])
+        self.assertEqual(self.nas.mutations, [])
+
+    def test_on_demand_tracker_sync_respects_settings(self):
+        self.patch("settings", {"tracker_info_enabled": False})
+        self.assertEqual(sync_topics_now([self.topic.pk]), 0)
+        self.patch("settings", {"tracker_info_enabled": True})
+        self.assertEqual(sync_topics_now([self.topic.pk]), 1)
+
     def test_tracker_sync_uses_prowlarr_search_without_downloads(self):
         missing = Topic.objects.create(
             tracker=self.rutracker,
@@ -859,7 +895,7 @@ class TrackerTests(IntegrationCase):
         self.assertEqual(created.status_code, 201, created.content)
         self.assertTrue(created.json()["has_cookie"])
         self.assertEqual(created.json()["name"], "PornoLab")
-        self.assertEqual(created.json()["allowed_announce_domains"], ["pornolab.net"])
+        self.assertEqual(created.json()["allowed_announce_domains"], ["plab.site"])
         listing = self.web.get("/api/v1/trackers")
         detail = self.web.get("/api/v1/trackers/pornolab")
         for body in (created.content, listing.content, detail.content):

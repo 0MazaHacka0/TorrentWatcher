@@ -380,6 +380,25 @@ def observe(job, api, settings, configured: Trackers):
     return existing
 
 
+TRACKER_ERRORS = {"not_registered", "mixed", "unreachable"}
+
+
+def request_tracker_info(topic_ids):
+    """Queue an on-demand tracker data refresh once the current transaction commits."""
+    ids = [str(value) for value in topic_ids]
+    if not ids:
+        return
+    from config.celery import app
+
+    def send():
+        try:
+            app.send_task("monitor.sync_topics", args=[ids])
+        except Exception as error:  # noqa: BLE001 - best effort; the periodic sync covers it later.
+            debug_event("tracker.sync_queue_failed", error=type(error).__name__)
+
+    transaction.on_commit(send)
+
+
 @transaction.atomic
 def enqueue(binding, kind, detail=None):
     Binding.objects.select_for_update().get(pk=binding.pk)

@@ -45,6 +45,7 @@ from .services import (
     event,
     exclusive,
     inventory,
+    request_tracker_info,
     safe_snapshot,
     stats,
     trackers,
@@ -423,7 +424,7 @@ def binding_action(request, binding_id, action):
     kind = {"check": "check", "plan-update": "plan", "install": "install"}.get(action)
     if not kind:
         return Response({"code": "NOT_FOUND", "message": "Unknown binding action."}, status=404)
-    extra = {}
+    extra = {"manual": True} if kind == "check" else {}
     if kind == "install":
         serializer = InstallSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -708,6 +709,7 @@ def import_commit(request):
         if len(set(refs)) != len(refs):
             raise ValidationError("Select only one torrent per topic on this client.")
         created = 0
+        unchecked = []
         with transaction.atomic():
             for (row, _), ref in zip(matches, refs, strict=True):
                 topic, _ = Topic.objects.get_or_create(
@@ -732,6 +734,9 @@ def import_commit(request):
                         "This topic is already assigned. Edit the existing assignment explicitly."
                     )
                 created += int(added)
+                if topic.tracker_checked_at is None:
+                    unchecked.append(topic.pk)
+            request_tracker_info(unchecked)
             event(
                 "info", "audit", f"Imported {created} client assignments.", actor=request.user.get_username()
             )

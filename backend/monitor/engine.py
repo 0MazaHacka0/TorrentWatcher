@@ -13,6 +13,7 @@ from .metadata import normalized_path, parse_torrent, verify_announces
 from .models import Binding, Client, Job, Policy, Prowlarr
 from .security import decrypt, encrypt
 from .services import (
+    TRACKER_ERRORS,
     advance,
     client_offline,
     client_online,
@@ -22,6 +23,7 @@ from .services import (
     locate,
     observe,
     policy,
+    request_tracker_info,
     safe_snapshot,
     trackers,
 )
@@ -914,6 +916,9 @@ def run_open_job(job):
                 binding.next_check = advance(binding, settings, timezone.now())
                 binding.save(update_fields=["next_check"])
                 raise exc
+            if job.kind == "check" and job.detail.get("manual") and binding.announce in TRACKER_ERRORS:
+                # Operator-requested check that saw a tracker error: refresh what the tracker reports.
+                request_tracker_info([binding.topic_id])
             if job.kind == "install":
                 guard(
                     old is None and not binding.active_hash, "ALREADY_BOUND", "A torrent is already assigned."

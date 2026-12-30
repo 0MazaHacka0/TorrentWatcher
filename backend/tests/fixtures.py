@@ -13,7 +13,7 @@ OTHER_TOPIC = "https://rutracker.org/forum/viewtopic.php?t=67812349"
 TRACKER = "https://bt1.t-ru.org/ann"
 # Synthetic PornoLab-shaped values; no real tracker data or passkeys.
 PORNOLAB_TOPIC = "https://pornolab.net/forum/viewtopic.php?t=6781234"
-PORNOLAB_TRACKER = "https://bt.pornolab.net/ann"
+PORNOLAB_TRACKER = "http://bt.plab.site/ann"
 
 
 def bencode(value):

@@ -87,59 +87,90 @@ def tracker_due() -> bool:
     return cache.add(TRACKER_KEY, timezone.now().isoformat(), max(config().check_minutes * 60 - 5, 60))
 
 
-def sync_tracker_topics() -> int:
-    """Store public tracker data for enabled topics. Informational; never starts a replacement."""
-    from django.db.models import F
-    from django.utils.dateparse import parse_datetime
+STOP_SYNC = {"NETWORK_ERROR", "AUTH_ERROR", "RATE_LIMIT"}
 
+
+def tracker_source():
+    """Prowlarr client for tracker data, or None when it is disabled or misconfigured."""
     from .adapters import ProwlarrAPI
     from .models import Prowlarr
 
     prowlarr = Prowlarr.objects.filter(pk=1, enabled=True).first()
     if not prowlarr:
-        return 0
-    configured = trackers()
-    topics = Topic.objects.filter(enabled=True).order_by(F("tracker_checked_at").asc(nulls_first=True))
-    updated = 0
+        return None
     try:
-        source = ProwlarrAPI(prowlarr)
+        return ProwlarrAPI(prowlarr)
     except DomainError as error:
         debug_event("tracker.sync_failed", code=error.code)
+        return None
+
+
+def refresh_topic(source, configured, topic) -> int:
+    """Store public tracker data for one topic; raises DomainError for source failures."""
+    from django.utils.dateparse import parse_datetime
+
+    binding = topic.bindings.exclude(snapshot={}).first()
+    query = topic.title or (binding.snapshot.get("name", "") if binding else "")
+    if not query:
         return 0
-    for topic in topics[:TRACKER_TOPICS_PER_CYCLE]:
-        binding = topic.bindings.exclude(snapshot={}).first()
-        query = topic.title or (binding.snapshot.get("name", "") if binding else "")
-        if not query:
-            continue
-        try:
-            tracker = configured.get(topic.tracker_id)
-        except DomainError as error:
-            debug_event(
-                "tracker.sync_skipped", topic=topic.external_id, tracker=topic.tracker_id, reason=error.code
-            )
-            continue
-        if tracker.indexer_id < 1:
-            debug_event(
-                "tracker.sync_skipped",
-                topic=topic.external_id,
-                tracker=tracker.key,
-                reason="indexer_not_selected",
-            )
-            continue
-        try:
-            # Network call outside any transaction or global lock.
-            item = source.topic_info(topic, query, tracker)
-        except DomainError as error:
-            debug_event("tracker.sync_failed", topic=topic.external_id, tracker=tracker.key, code=error.code)
-            if error.code in {"NETWORK_ERROR", "AUTH_ERROR", "RATE_LIMIT"}:
-                break
-            continue
-        registered = parse_datetime(item.registered) if item.registered else None
-        updated += Topic.objects.filter(pk=topic.pk).update(
-            tracker_exists=item.exists,
-            tracker_hash=item.info_hash,
-            tracker_registered_at=registered,
-            tracker_checked_at=timezone.now(),
+    try:
+        tracker = configured.get(topic.tracker_id)
+    except DomainError as error:
+        debug_event(
+            "tracker.sync_skipped", topic=topic.external_id, tracker=topic.tracker_id, reason=error.code
         )
-        debug_event("tracker.topic", topic=topic.external_id, exists=item.exists, registered=item.registered)
+        return 0
+    if tracker.indexer_id < 1:
+        debug_event(
+            "tracker.sync_skipped",
+            topic=topic.external_id,
+            tracker=tracker.key,
+            reason="indexer_not_selected",
+        )
+        return 0
+    try:
+        # Network call outside any transaction or global lock.
+        item = source.topic_info(topic, query, tracker)
+    except DomainError as error:
+        debug_event("tracker.sync_failed", topic=topic.external_id, tracker=tracker.key, code=error.code)
+        raise
+    registered = parse_datetime(item.registered) if item.registered else None
+    debug_event("tracker.topic", topic=topic.external_id, exists=item.exists, registered=item.registered)
+    return Topic.objects.filter(pk=topic.pk).update(
+        tracker_exists=item.exists,
+        tracker_hash=item.info_hash,
+        tracker_registered_at=registered,
+        tracker_checked_at=timezone.now(),
+    )
+
+
+def refresh_topics(topics) -> int:
+    source = tracker_source()
+    if not source:
+        return 0
+    configured = trackers()
+    updated = 0
+    for topic in topics:
+        try:
+            updated += refresh_topic(source, configured, topic)
+        except DomainError as error:
+            if error.code in STOP_SYNC:
+                break
     return updated
+
+
+def sync_tracker_topics() -> int:
+    """Store public tracker data for enabled topics. Informational; never starts a replacement."""
+    from django.db.models import F
+
+    topics = Topic.objects.filter(enabled=True).order_by(F("tracker_checked_at").asc(nulls_first=True))
+    return refresh_topics(topics[:TRACKER_TOPICS_PER_CYCLE])
+
+
+def sync_topics_now(topic_ids) -> int:
+    """On-demand tracker data refresh for the given topics (import, manual check on tracker error)."""
+    settings = config()
+    if not (settings.checks_enabled and settings.tracker_info_enabled):
+        return 0
+    ids = [str(value) for value in topic_ids][:TRACKER_TOPICS_PER_CYCLE]
+    return refresh_topics(Topic.objects.filter(pk__in=ids, enabled=True))

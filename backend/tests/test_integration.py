@@ -809,6 +809,9 @@ class WorkflowTests(IntegrationCase):
         self.assertEqual(self.nas.mutations, [])
 
     def test_manual_check_refreshes_tracker_info_only_on_tracker_error(self):
+        self.nas.status = "working"
+        self.prefs.confirmation_checks = 2
+        self.prefs.save()
         with patch("monitor.engine.request_tracker_info") as request:
             self.post(f"bindings/{self.nas_binding.pk}/check")
             process(Job.objects.filter(binding=self.nas_binding).latest("created_at").pk)
